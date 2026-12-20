@@ -273,17 +273,41 @@ service cloud.firestore {
             'garrisonOwnerName', 'updatedAt'
           ])
           ||
-          // Action B: Friendly Garrison Deployment / Recall
+          // Action A2: Capture also resets buildings to their starting levels
+          (
+            incoming().faction != existing().faction
+            && incoming().buildingType == ''
+            && incoming().buildingCompletesAt == 0
+            && incoming().bFinanceLv <= existing().bFinanceLv
+            && incoming().bFoundryLv <= existing().bFoundryLv
+            && incoming().bDepotLv <= existing().bDepotLv
+            && incoming().bFortressLv <= existing().bFortressLv
+            && incoming().maxHp <= existing().maxHp
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'faction', 'ownerUid', 'ownerName', 'allianceId', 'allianceTag',
+              'controlHp', 'maxHp', 'garrisonPower', 'garrisonCount', 'garrisonOwnerUid',
+              'garrisonOwnerName', 'bFinanceLv', 'bFoundryLv', 'bDepotLv', 'bFortressLv',
+              'buildingType', 'buildingCompletesAt', 'updatedAt'
+            ])
+          )
+          ||
+          // Action B: The occupier deploys or recalls garrison. Unclaimed friendly land can be claimed by investing.
           (
             incoming().faction == existing().faction
+            && exists(/databases/$(database)/documents/players/$(request.auth.uid))
+            && get(/databases/$(database)/documents/players/$(request.auth.uid)).data.faction == existing().faction
+            && (existing().ownerUid == '' || existing().ownerUid == request.auth.uid)
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'garrisonPower', 'garrisonCount', 'garrisonOwnerUid', 'garrisonOwnerName', 'updatedAt'
             ])
           )
           ||
-          // Action C: Friendly Building Construction / Completion / Speed-up
+          // Action C: The occupier builds, finishes, or speeds up. Unclaimed friendly land stays open.
           (
             incoming().faction == existing().faction
+            && exists(/databases/$(database)/documents/players/$(request.auth.uid))
+            && get(/databases/$(database)/documents/players/$(request.auth.uid)).data.faction == existing().faction
+            && (existing().ownerUid == '' || existing().ownerUid == request.auth.uid)
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'maxHp', 'controlHp', 'bFinanceLv', 'bFoundryLv', 'bDepotLv',
               'bFortressLv', 'buildingType', 'buildingCompletesAt', 'updatedAt'

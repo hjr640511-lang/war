@@ -89,6 +89,7 @@ export const TerritoryInspector: React.FC<TerritoryInspectorProps> = ({
   const isCoastal = isCoastalTerritory(meta.id);
   const eligibility = getAttackEligibility(meta.id, player.faction, territories);
   const isFriendly = state.faction === player.faction;
+  const canManage = isFriendly && (!state.ownerUid || state.ownerUid === player.uid);
   const cdRemainingMs = Math.max(0, player.attackCooldownUntil - nowMs);
   const cdSec = Math.ceil(cdRemainingMs / 1000);
   const { damage, homelandBonus, supplyCost } = computeAttackDamage(
@@ -548,9 +549,9 @@ export const TerritoryInspector: React.FC<TerritoryInspectorProps> = ({
 
         {subTab === 'buildings' && (
           <div className="space-y-3">
-            {!isFriendly && (
+            {!canManage && (
               <div className="p-3 rounded-lg bg-slate-900/70 border border-slate-800 text-xs text-slate-400">
-                {t(lang, 'friendlyOnlyBuild')}
+                {isFriendly ? t(lang, 'ownerOnlyBuild') : t(lang, 'friendlyOnlyBuild')}
               </div>
             )}
 
@@ -574,7 +575,7 @@ export const TerritoryInspector: React.FC<TerritoryInspectorProps> = ({
                     {buildRemainingSec}s
                   </span>
                 </div>
-                {isFriendly && (
+                {canManage && (
                   <div className="grid grid-cols-2 gap-2">
                     <button
                       type="button"
@@ -618,10 +619,10 @@ export const TerritoryInspector: React.FC<TerritoryInspectorProps> = ({
                       {lv < maxLv ? (
                         <button
                           type="button"
-                          disabled={!isFriendly || isBuildingNow || !canAfford}
+                          disabled={!canManage || isBuildingNow || !canAfford}
                           onClick={() => onUpgradeBuilding(meta.id, b.key)}
                           className={`px-3 py-1.5 rounded-md text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
-                            isFriendly && !isBuildingNow && canAfford
+                            canManage && !isBuildingNow && canAfford
                               ? 'bg-amber-500 text-slate-950 hover:bg-amber-400'
                               : 'bg-slate-800 text-slate-500 cursor-not-allowed'
                           }`}
@@ -676,7 +677,7 @@ export const TerritoryInspector: React.FC<TerritoryInspectorProps> = ({
             </div>
 
             {/* Deploy / Recall */}
-            {isFriendly ? (
+            {canManage ? (
               <div className="space-y-2">
                 <div className="grid grid-cols-2 gap-2">
                   <button
@@ -706,7 +707,7 @@ export const TerritoryInspector: React.FC<TerritoryInspectorProps> = ({
               </div>
             ) : (
               <div className="p-3 rounded-lg bg-slate-900/70 border border-slate-800 text-xs text-slate-400">
-                {t(lang, 'friendlyOnlyBuild')}
+                {isFriendly ? t(lang, 'ownerOnlyBuild') : t(lang, 'friendlyOnlyBuild')}
               </div>
             )}
 

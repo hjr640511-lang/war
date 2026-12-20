@@ -1311,6 +1311,26 @@ export function getAttackEligibility(
   return { canAttack: true, mode: 'sea', launchFromId: nearestPortId };
 }
 
+export function resetCapturedTerritory(
+  territory: TerritoryState,
+  meta: TerritoryMeta,
+  controlRatio: number
+): TerritoryState {
+  const fresh = createDefaultTerritoryState(meta);
+  const maxHp = fresh.maxHp;
+  return {
+    ...territory,
+    maxHp,
+    controlHp: Math.min(maxHp, Math.max(1, Math.round(maxHp * controlRatio))),
+    bFinanceLv: fresh.bFinanceLv,
+    bFoundryLv: fresh.bFoundryLv,
+    bDepotLv: fresh.bDepotLv,
+    bFortressLv: fresh.bFortressLv,
+    buildingType: '',
+    buildingCompletesAt: 0,
+  };
+}
+
 export function createDefaultTerritoryState(meta: TerritoryMeta): TerritoryState {
   return {
     id: meta.id,

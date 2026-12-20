@@ -53,6 +53,7 @@ import {
   createDefaultTerritoryState,
   getAttackEligibility,
   isTerritoryUnlocked,
+  resetCapturedTerritory,
   TERRITORIES,
   TERRITORY_META_MAP,
 } from './data/territories';
@@ -717,25 +718,37 @@ export default function App() {
   const syncTerritoryToCloud = useCallback(
     async (
       nextTerritory: TerritoryState,
-      action: 'combat' | 'garrison' | 'building'
+      action: 'combat' | 'capture' | 'garrison' | 'building'
     ) => {
       if (!authUser) return;
       const ref = doc(db, 'territories', nextTerritory.id);
+      const combatUpdate = {
+        faction: nextTerritory.faction,
+        ownerUid: nextTerritory.ownerUid,
+        ownerName: nextTerritory.ownerName,
+        allianceId: nextTerritory.allianceId,
+        allianceTag: nextTerritory.allianceTag,
+        controlHp: Math.floor(nextTerritory.controlHp),
+        garrisonPower: Math.floor(nextTerritory.garrisonPower),
+        garrisonCount: Math.floor(nextTerritory.garrisonCount),
+        garrisonOwnerUid: nextTerritory.garrisonOwnerUid,
+        garrisonOwnerName: nextTerritory.garrisonOwnerName,
+        updatedAt: serverTimestamp(),
+      };
       const actionUpdate =
         action === 'combat'
-          ? {
-              faction: nextTerritory.faction,
-              ownerUid: nextTerritory.ownerUid,
-              ownerName: nextTerritory.ownerName,
-              allianceId: nextTerritory.allianceId,
-              allianceTag: nextTerritory.allianceTag,
-              controlHp: Math.floor(nextTerritory.controlHp),
-              garrisonPower: Math.floor(nextTerritory.garrisonPower),
-              garrisonCount: Math.floor(nextTerritory.garrisonCount),
-              garrisonOwnerUid: nextTerritory.garrisonOwnerUid,
-              garrisonOwnerName: nextTerritory.garrisonOwnerName,
-              updatedAt: serverTimestamp(),
-            }
+          ? combatUpdate
+          : action === 'capture'
+            ? {
+                ...combatUpdate,
+                maxHp: Math.floor(nextTerritory.maxHp),
+                bFinanceLv: readBuildingLevel(nextTerritory.bFinanceLv, 1),
+                bFoundryLv: readBuildingLevel(nextTerritory.bFoundryLv, 1),
+                bDepotLv: readBuildingLevel(nextTerritory.bDepotLv, 1),
+                bFortressLv: readBuildingLevel(nextTerritory.bFortressLv, 1),
+                buildingType: '' as const,
+                buildingCompletesAt: 0,
+              }
           : action === 'garrison'
             ? {
                 garrisonPower: Math.floor(nextTerritory.garrisonPower),
@@ -974,6 +987,7 @@ export default function App() {
           const nextTerritory = territories[id];
           if (!nextTerritory) return;
           const ref = doc(db, 'territories', id);
+          const captured = reportsToWrite.some((report) => report.territoryId === id && report.captured);
           const combatUpdate = {
             faction: nextTerritory.faction,
             ownerUid: nextTerritory.ownerUid,
@@ -986,6 +1000,17 @@ export default function App() {
             garrisonOwnerUid: nextTerritory.garrisonOwnerUid,
             garrisonOwnerName: nextTerritory.garrisonOwnerName,
             updatedAt: serverTimestamp(),
+            ...(captured
+              ? {
+                  maxHp: Math.floor(nextTerritory.maxHp),
+                  bFinanceLv: nextTerritory.bFinanceLv,
+                  bFoundryLv: nextTerritory.bFoundryLv,
+                  bDepotLv: nextTerritory.bDepotLv,
+                  bFortressLv: nextTerritory.bFortressLv,
+                  buildingType: '',
+                  buildingCompletesAt: 0,
+                }
+              : {}),
           };
           try {
             await updateDoc(ref, combatUpdate);
@@ -1211,21 +1236,24 @@ export default function App() {
     const captured = nextHp <= 0;
 
     const nextTerritory: TerritoryState = captured
-      ? {
-          ...target,
-          faction: player.faction,
-          ownerUid: player.uid,
-          ownerName: player.displayName,
-          allianceId: player.allianceId,
-          allianceTag: player.allianceTag,
-          controlHp: Math.round(target.maxHp * 0.65),
-          garrisonPower: 35,
-          garrisonCount: 10,
-          garrisonOwnerUid: player.uid,
-          garrisonOwnerName: player.displayName,
-          garrisonPlayerCount: 0,
-          garrisonPlayerPower: 0,
-        }
+      ? resetCapturedTerritory(
+          {
+            ...target,
+            faction: player.faction,
+            ownerUid: player.uid,
+            ownerName: player.displayName,
+            allianceId: player.allianceId,
+            allianceTag: player.allianceTag,
+            garrisonPower: 35,
+            garrisonCount: 10,
+            garrisonOwnerUid: player.uid,
+            garrisonOwnerName: player.displayName,
+            garrisonPlayerCount: 0,
+            garrisonPlayerPower: 0,
+          },
+          meta,
+          0.65
+        )
       : {
           ...target,
           controlHp: nextHp,
@@ -1265,7 +1293,7 @@ export default function App() {
     }
 
     await Promise.all([
-      syncTerritoryToCloud(nextTerritory, 'combat'),
+      syncTerritoryToCloud(nextTerritory, captured ? 'capture' : 'combat'),
       syncPlayerToCloud(nextPlayer),
       pushBattleReport({
         type: captured ? 'capture' : 'attack',
@@ -1305,8 +1333,6 @@ export default function App() {
     const repair = 65 + player.missiles * 15;
     const nextTerritory: TerritoryState = {
       ...target,
-      ownerUid: target.ownerUid || player.uid,
-      ownerName: target.ownerName || player.displayName,
       controlHp: Math.min(target.maxHp, target.controlHp + repair),
     };
     const nextPlayer: PlayerProfile = {
@@ -1331,9 +1357,30 @@ export default function App() {
 
   // ==================== BUILDINGS & SPEED-UP HANDLERS ====================
 
+  const canManageTerritory = (target: TerritoryState) =>
+    target.faction === player.faction && (!target.ownerUid || target.ownerUid === player.uid);
+
+  const claimUnownedTerritory = async (target: TerritoryState) => {
+    if (target.ownerUid) return target;
+    const claimed: TerritoryState = {
+      ...target,
+      ownerUid: player.uid,
+      ownerName: player.displayName,
+      allianceId: player.allianceId,
+      allianceTag: player.allianceTag,
+    };
+    await syncTerritoryToCloud(claimed, 'combat');
+    return claimed;
+  };
+
   const handleUpgradeBuilding = async (territoryId: string, key: BuildingKey) => {
     const target = territories[territoryId];
-    if (!target || target.faction !== player.faction) return;
+    if (!target || !canManageTerritory(target)) {
+      if (target && target.faction === player.faction) {
+        showToast(t(lang, 'ownerOnlyBuild'), 'warn');
+      }
+      return;
+    }
     if (target.buildingType && target.buildingCompletesAt > Date.now()) return;
 
     const lv = getBuildingLevel(target, key);
@@ -1345,8 +1392,9 @@ export default function App() {
       return;
     }
 
+    const ownedTarget = await claimUnownedTerritory(target);
     const nextTerritory: TerritoryState = {
-      ...target,
+      ...ownedTarget,
       buildingType: key,
       buildingCompletesAt: Date.now() + cost.durationSec * 1000,
     };
@@ -1369,7 +1417,12 @@ export default function App() {
 
   const handleSpeedUpBuilding = async (territoryId: string, method: 'card' | 'gems') => {
     const target = territories[territoryId];
-    if (!target || !target.buildingType || target.faction !== player.faction) return;
+    if (!target || !target.buildingType || !canManageTerritory(target)) {
+      if (target && target.faction === player.faction) {
+        showToast(t(lang, 'ownerOnlyBuild'), 'warn');
+      }
+      return;
+    }
 
     if (method === 'card' && player.speedups < 1) {
       showToast(lang === 'zh-TW' ? '加速卡不足，請前往軍備儲值中心獲取' : '加速卡不足，请前往军备充值中心获取', 'warn');
@@ -1380,9 +1433,10 @@ export default function App() {
       return;
     }
 
-    const bType = target.buildingType as BuildingKey;
+    const ownedTarget = await claimUnownedTerritory(target);
+    const bType = ownedTarget.buildingType as BuildingKey;
     const nextTerritory: TerritoryState = {
-      ...target,
+      ...ownedTarget,
       bFinanceLv: bType === 'finance' ? Math.min(5, target.bFinanceLv + 1) : target.bFinanceLv,
       bFoundryLv: bType === 'foundry' ? Math.min(5, target.bFoundryLv + 1) : target.bFoundryLv,
       bDepotLv: bType === 'depot' ? Math.min(5, target.bDepotLv + 1) : target.bDepotLv,
@@ -1419,7 +1473,12 @@ export default function App() {
 
   const handleDeployGarrison = async (territoryId: string, amount: number) => {
     const target = territories[territoryId];
-    if (!target || target.faction !== player.faction) return;
+    if (!target || !canManageTerritory(target)) {
+      if (target && target.faction === player.faction) {
+        showToast(t(lang, 'ownerOnlyBuild'), 'warn');
+      }
+      return;
+    }
     if (player.infantry < amount) {
       showToast(t(lang, 'toastNotEnoughTroops'), 'warn');
       return;
@@ -1428,10 +1487,11 @@ export default function App() {
     const missileMultiplier = player.missiles > 0 ? 1.6 : 1.0;
     const addedPower = Math.round(amount * 4 * missileMultiplier);
 
+    const ownedTarget = await claimUnownedTerritory(target);
     const nextTerritory: TerritoryState = {
-      ...target,
-      garrisonCount: target.garrisonCount + amount,
-      garrisonPower: target.garrisonPower + addedPower,
+      ...ownedTarget,
+      garrisonCount: ownedTarget.garrisonCount + amount,
+      garrisonPower: ownedTarget.garrisonPower + addedPower,
       garrisonOwnerUid: player.uid,
       garrisonOwnerName: player.displayName,
       garrisonPlayerCount: (target.garrisonPlayerCount || 0) + amount,
@@ -1925,21 +1985,24 @@ export default function App() {
     const captured = nextHp <= 0;
 
     const nextTerritory: TerritoryState = captured
-      ? {
-          ...target,
-          faction: camp.faction,
-          ownerUid: player.uid,
-          ownerName: player.displayName,
-          allianceId: camp.allianceId,
-          allianceTag: camp.allianceTag,
-          controlHp: Math.round(target.maxHp * 0.75),
-          garrisonPower: 80,
-          garrisonCount: 25,
-          garrisonOwnerUid: player.uid,
-          garrisonOwnerName: player.displayName,
-          garrisonPlayerCount: 0,
-          garrisonPlayerPower: 0,
-        }
+      ? resetCapturedTerritory(
+          {
+            ...target,
+            faction: camp.faction,
+            ownerUid: player.uid,
+            ownerName: player.displayName,
+            allianceId: camp.allianceId,
+            allianceTag: camp.allianceTag,
+            garrisonPower: 80,
+            garrisonCount: 25,
+            garrisonOwnerUid: player.uid,
+            garrisonOwnerName: player.displayName,
+            garrisonPlayerCount: 0,
+            garrisonPlayerPower: 0,
+          },
+          meta,
+          0.75
+        )
       : {
           ...target,
           controlHp: nextHp,
@@ -1996,7 +2059,7 @@ export default function App() {
     }
 
     await Promise.all([
-      syncTerritoryToCloud(nextTerritory, 'combat'),
+      syncTerritoryToCloud(nextTerritory, captured ? 'capture' : 'combat'),
       syncPlayerToCloud(nextPlayer),
       pushBattleReport({
         type: 'campaign',

@@ -2,6 +2,7 @@ import { computeAttackDamage, computePlayerCombatPower } from '../data/gameConfi
 import {
   getAttackEligibility,
   isTerritoryUnlocked,
+  resetCapturedTerritory,
   TERRITORIES,
   TERRITORY_META_MAP,
 } from '../data/territories';
@@ -228,19 +229,24 @@ export function runAiWave(
 
     const nextTerritory: TerritoryState = captured
       ? {
-          ...target,
-          faction: actor.faction,
-          ownerUid: actor.uid,
-          ownerName: actorName,
-          allianceId: '',
-          allianceTag: '',
-          controlHp: Math.round(target.maxHp * 0.62),
-          garrisonPower: 32,
-          garrisonCount: 10,
-          garrisonOwnerUid: actor.uid,
-          garrisonOwnerName: actorName,
-          garrisonPlayerCount: 0,
-          garrisonPlayerPower: 0,
+          ...resetCapturedTerritory(
+            {
+              ...target,
+              faction: actor.faction,
+              ownerUid: actor.uid,
+              ownerName: actorName,
+              allianceId: '',
+              allianceTag: '',
+              garrisonPower: 32,
+              garrisonCount: 10,
+              garrisonOwnerUid: actor.uid,
+              garrisonOwnerName: actorName,
+              garrisonPlayerCount: 0,
+              garrisonPlayerPower: 0,
+            },
+            meta,
+            0.62
+          ),
           updatedAt: now,
         }
       : {
