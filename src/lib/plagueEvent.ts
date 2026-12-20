@@ -121,6 +121,21 @@ export function formatPlagueRemain(remainingMs: number, lang: 'zh-TW' | 'zh-CN' 
   return `${seconds}秒`;
 }
 
+export function plagueInfectionRatio(
+  territories: Record<string, { controlHp: number; maxHp: number }>
+): number {
+  let sum = 0;
+  let count = 0;
+  for (const state of Object.values(territories)) {
+    if (!(state.maxHp > 0)) continue;
+    const floor = Math.max(1, Math.round(state.maxHp * PLAGUE_INFECTION_FLOOR));
+    const span = Math.max(1, state.maxHp - floor);
+    sum += Math.min(1, Math.max(0, (state.maxHp - state.controlHp) / span));
+    count += 1;
+  }
+  return count === 0 ? 0 : sum / count;
+}
+
 export function plagueHitReward(hitNumber: number): { gold: number; steel: number; supply: number } {
   const bonus = Math.floor(hitNumber / 5);
   return {

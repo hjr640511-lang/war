@@ -323,6 +323,30 @@ service cloud.firestore {
               'bFortressLv', 'buildingType', 'buildingCompletesAt', 'updatedAt'
             ])
           )
+          ||
+          // Action C2: Any same-faction commander may finish a building whose timer has ended.
+          (
+            incoming().faction == existing().faction
+            && exists(/databases/$(database)/documents/players/$(request.auth.uid))
+            && get(/databases/$(database)/documents/players/$(request.auth.uid)).data.faction == existing().faction
+            && existing().buildingType in ['finance', 'foundry', 'depot', 'fortress']
+            && existing().buildingCompletesAt > 0
+            && existing().buildingCompletesAt <= request.time.toMillis()
+            && incoming().buildingType == ''
+            && incoming().buildingCompletesAt == 0
+            && incoming().bFinanceLv >= existing().bFinanceLv
+            && incoming().bFoundryLv >= existing().bFoundryLv
+            && incoming().bDepotLv >= existing().bDepotLv
+            && incoming().bFortressLv >= existing().bFortressLv
+            && incoming().bFinanceLv <= existing().bFinanceLv + 1
+            && incoming().bFoundryLv <= existing().bFoundryLv + 1
+            && incoming().bDepotLv <= existing().bDepotLv + 1
+            && incoming().bFortressLv <= existing().bFortressLv + 1
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'maxHp', 'controlHp', 'bFinanceLv', 'bFoundryLv', 'bDepotLv',
+              'bFortressLv', 'buildingType', 'buildingCompletesAt', 'updatedAt'
+            ])
+          )
         );
       allow delete: if false;
     }

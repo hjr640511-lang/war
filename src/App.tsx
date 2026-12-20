@@ -8,6 +8,7 @@ import {
   getDocs,
   limit,
   onSnapshot,
+  orderBy,
   query,
   runTransaction,
   serverTimestamp,
@@ -67,6 +68,7 @@ import {
   formatPlagueRemain,
   msUntilNextHoliday,
   plagueHitReward,
+  plagueInfectionRatio,
   plagueWindow,
   readLocalPlagueBoss,
   readPlagueHits,
@@ -105,7 +107,7 @@ import {
   OperationType,
 } from './lib/firebase';
 import { isLineBrowser, openGameOutsideLine } from './lib/lineBrowser';
-import { CAMPAIGN_RALLY_MS, campaignClosesAt, isCampaignOpen } from './lib/campaignWindow';
+import { CAMPAIGN_EXECUTE_MS, CAMPAIGN_RALLY_MS, campaignClosesAt, isCampaignOpen } from './lib/campaignWindow';
 import type {
   ActiveTab,
   Alliance,
@@ -393,6 +395,7 @@ export default function App() {
   const [strikes, setStrikes] = useState<StrikeEffect[]>([]);
   const [toast, setToast] = useState<{ id: number; text: string; tone: 'info' | 'success' | 'warn' } | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [territoriesSynced, setTerritoriesSynced] = useState(false);
 
   const completedBuildIdsRef = useRef<Set<string>>(new Set());
   const territoriesRef = useRef(territories);
@@ -408,6 +411,8 @@ export default function App() {
   const authUserRef = useRef(authUser);
   const allPlayersRef = useRef<PlayerProfile[]>([]);
   const playersReadyRef = useRef(false);
+  const territoriesSyncedRef = useRef(false);
+  const campaignExecuteLockRef = useRef(false);
   const resourceTickRef = useRef(false);
   const incomeCatchUpDoneRef = useRef(false);
   const sessionHeldRef = useRef(false);
@@ -637,25 +642,44 @@ export default function App() {
       setFactionChatFailed(false);
       return;
     }
-    const unsub = onSnapshot(
+    const applyFactionChat = (snap: { forEach: (fn: (d: { data: () => unknown }) => void) => void }) => {
+      const list: ChatMessage[] = [];
+      snap.forEach((d) => list.push(d.data() as ChatMessage));
+      list.sort((a, b) => readTimeMs(a.createdAt) - readTimeMs(b.createdAt));
+      setFactionMessages(list.slice(-60));
+      setFactionChatFailed(false);
+    };
+    let chatClosed = false;
+    let unsub = () => {};
+    unsub = onSnapshot(
       query(
         collection(db, 'faction_chats', player.faction, 'messages'),
         where('visibility', '==', 'public'),
-        limit(80)
+        orderBy('createdAt', 'desc'),
+        limit(60)
       ),
-      (snap) => {
-        const list: ChatMessage[] = [];
-        snap.forEach((d) => list.push(d.data() as ChatMessage));
-        list.sort((a, b) => readTimeMs(a.createdAt) - readTimeMs(b.createdAt));
-        setFactionMessages(list.slice(-60));
-        setFactionChatFailed(false);
-      },
+      applyFactionChat,
       (err) => {
         console.warn('Faction chat listener warning:', err.message);
-        setFactionChatFailed(true);
+        if (chatClosed) return;
+        unsub = onSnapshot(
+          query(
+            collection(db, 'faction_chats', player.faction, 'messages'),
+            where('visibility', '==', 'public'),
+            limit(80)
+          ),
+          applyFactionChat,
+          (fallbackErr) => {
+            console.warn('Faction chat fallback warning:', fallbackErr.message);
+            setFactionChatFailed(true);
+          }
+        );
       }
     );
-    return unsub;
+    return () => {
+      chatClosed = true;
+      unsub();
+    };
   }, [authReady, authUser, needsSetup, player.faction]);
 
   useEffect(() => {
@@ -664,34 +688,59 @@ export default function App() {
       setAllianceChatFailed(false);
       return;
     }
-    const unsub = onSnapshot(
+    const applyAllianceChat = (snap: { forEach: (fn: (d: { data: () => unknown }) => void) => void }) => {
+      const list: ChatMessage[] = [];
+      snap.forEach((d) => list.push(d.data() as ChatMessage));
+      list.sort((a, b) => readTimeMs(a.createdAt) - readTimeMs(b.createdAt));
+      setAllianceMessages(list.slice(-60));
+      setAllianceChatFailed(false);
+    };
+    let chatClosed = false;
+    let unsub = () => {};
+    unsub = onSnapshot(
       query(
         collection(db, 'alliance_chats', player.allianceId, 'messages'),
         where('visibility', '==', 'public'),
-        limit(80)
+        orderBy('createdAt', 'desc'),
+        limit(60)
       ),
-      (snap) => {
-        const list: ChatMessage[] = [];
-        snap.forEach((d) => list.push(d.data() as ChatMessage));
-        list.sort((a, b) => readTimeMs(a.createdAt) - readTimeMs(b.createdAt));
-        setAllianceMessages(list.slice(-60));
-        setAllianceChatFailed(false);
-      },
+      applyAllianceChat,
       (err) => {
         console.warn('Alliance chat listener warning:', err.message);
-        setAllianceChatFailed(true);
+        if (chatClosed) return;
+        unsub = onSnapshot(
+          query(
+            collection(db, 'alliance_chats', player.allianceId, 'messages'),
+            where('visibility', '==', 'public'),
+            limit(80)
+          ),
+          applyAllianceChat,
+          (fallbackErr) => {
+            console.warn('Alliance chat fallback warning:', fallbackErr.message);
+            setAllianceChatFailed(true);
+          }
+        );
       }
     );
-    return unsub;
+    return () => {
+      chatClosed = true;
+      unsub();
+    };
   }, [authReady, authUser, needsSetup, player.allianceId]);
 
   // Live Firestore subscriptions (public game collections bounded with where + limit)
   useEffect(() => {
-    if (!authReady || !authUser) return;
+    if (!authReady || !authUser) {
+      territoriesSyncedRef.current = false;
+      setTerritoriesSynced(false);
+      return;
+    }
 
     const unsubTerritories = onSnapshot(
       query(collection(db, 'territories'), where('visibility', '==', 'public'), limit(80)),
       (snap) => {
+        territoriesSyncedRef.current = true;
+        setTerritoriesSynced(true);
         setTerritories((prev) => {
           const next = { ...prev };
           snap.forEach((docSnap) => {
@@ -705,6 +754,8 @@ export default function App() {
         });
       },
       (err) => {
+        territoriesSyncedRef.current = false;
+        setTerritoriesSynced(false);
         console.warn('Territories listener warning:', err.message);
       }
     );
@@ -760,16 +811,35 @@ export default function App() {
       }
     );
 
-    const unsubCampaigns = onSnapshot(
-      query(collection(db, 'campaigns'), where('visibility', '==', 'public'), limit(30)),
-      (snap) => {
-        const list: JointCampaign[] = [];
-        snap.forEach((d) => list.push(d.data() as JointCampaign));
-        list.sort((a, b) => b.rallyEndsAt - a.rallyEndsAt);
-        setCampaigns(list);
-      },
+    const openSince = Date.now() - CAMPAIGN_EXECUTE_MS;
+    const applyCampaignSnap = (snap: { forEach: (fn: (d: { data: () => unknown }) => void) => void }) => {
+      const list: JointCampaign[] = [];
+      snap.forEach((d) => list.push(d.data() as JointCampaign));
+      list.sort((a, b) => b.rallyEndsAt - a.rallyEndsAt);
+      setCampaigns(list);
+    };
+    let campaignListenClosed = false;
+    let unsubCampaigns = () => {};
+    unsubCampaigns = onSnapshot(
+      query(
+        collection(db, 'campaigns'),
+        where('visibility', '==', 'public'),
+        where('status', '==', 'rallying'),
+        where('rallyEndsAt', '>', openSince),
+        orderBy('rallyEndsAt', 'desc'),
+        limit(30)
+      ),
+      applyCampaignSnap,
       (err) => {
         console.warn('Campaigns listener warning:', err.message);
+        if (campaignListenClosed) return;
+        unsubCampaigns = onSnapshot(
+          query(collection(db, 'campaigns'), where('visibility', '==', 'public'), limit(80)),
+          applyCampaignSnap,
+          (fallbackErr) => {
+            console.warn('Campaigns fallback listener warning:', fallbackErr.message);
+          }
+        );
       }
     );
 
@@ -792,6 +862,7 @@ export default function App() {
     );
 
     return () => {
+      campaignListenClosed = true;
       unsubTerritories();
       unsubAiCommanders();
       unsubPlayers();
@@ -799,7 +870,11 @@ export default function App() {
       unsubCampaigns();
       unsubReports();
     };
-  }, [authReady, authUser]);
+  }, [authReady, authUser, Math.floor(nowMs / 60000)]);
+
+  useEffect(() => {
+    setPledgedCampaignIds([]);
+  }, [authUser?.uid]);
 
   useEffect(() => {
     if (!authUser || needsSetup) return;
@@ -861,10 +936,10 @@ export default function App() {
   ratesRef.current = rates;
 
   useEffect(() => {
-    if (!authUser || needsSetup || incomeCatchUpDoneRef.current) return;
+    if (!authUser || needsSetup || !territoriesSynced || incomeCatchUpDoneRef.current) return;
     incomeCatchUpDoneRef.current = true;
     setPlayer((prev) => applyElapsedResources(prev, ratesRef.current, Date.now()));
-  }, [authUser, needsSetup, territories]);
+  }, [authUser, needsSetup, territories, territoriesSynced]);
 
   // 1-second local UI clock + passive resource income ticker.
   useEffect(() => {
@@ -1013,6 +1088,7 @@ export default function App() {
   }, [authReady, authUser, needsSetup, syncPlayerToCloud]);
 
   const plague = plagueWindow(nowMs);
+  const plagueInfection = plague.active ? plagueInfectionRatio(territories) : 0;
   const plagueFighting = plague.active && !plagueDefeated;
   plagueDefeatedRef.current = plagueDefeated;
 
@@ -1169,8 +1245,8 @@ export default function App() {
       nextTerritory: TerritoryState,
       action: 'combat' | 'capture' | 'garrison' | 'building'
     ) => {
-      if (!authUser || !sessionHeldRef.current) return;
-      const ref = doc(db, 'territories', nextTerritory.id);
+    if (!authUser || !sessionHeldRef.current || !territoriesSyncedRef.current) return;
+    const ref = doc(db, 'territories', nextTerritory.id);
       const combatUpdate = {
         faction: nextTerritory.faction,
         ownerUid: nextTerritory.ownerUid,
@@ -1286,9 +1362,10 @@ export default function App() {
 
   useEffect(() => {
     if (!plagueDefeated) return;
+    if (!readLocalPlagueBoss(plague.id).defeated) return;
     setPlagueOpen(false);
     restoreWorldAfterPlague();
-  }, [plagueDefeated, restoreWorldAfterPlague]);
+  }, [plague.id, plagueDefeated, restoreWorldAfterPlague]);
 
   // During a shared plague window, one signed-in commander lowers control on infected regions.
   useEffect(() => {
@@ -1296,17 +1373,21 @@ export default function App() {
       const windowNow = plagueWindow(Date.now());
       if (!windowNow.active || plagueDefeatedRef.current) return;
       if (!authUserRef.current || needsSetupRef.current || !playersReadyRef.current || !sessionHeldRef.current) return;
+      if (!territoriesSyncedRef.current) return;
       const uid = authUserRef.current.uid;
       const leaderUid = [uid, ...allPlayersRef.current.map((item) => item.uid)].sort()[0];
       if (leaderUid !== uid) return;
 
       const current = territoriesRef.current;
-      const ids = Object.keys(current).sort();
+      const ids = Object.keys(current)
+        .sort()
+        .filter((id) => isTerritoryUnlocked(id, current));
       if (ids.length === 0) return;
       const next = { ...current };
       const touched: TerritoryState[] = [];
       const start = Math.floor(Date.now() / 120000) % ids.length;
       const state = current[ids[start]];
+      if (!state) return;
       const floor = Math.max(1, Math.round(state.maxHp * PLAGUE_INFECTION_FLOOR));
       if (state.controlHp <= floor) return;
       const damaged = { ...state, controlHp: Math.max(floor, state.controlHp - 2) };
@@ -1657,7 +1738,7 @@ export default function App() {
     for (const id of Object.keys(territories)) {
       const st = territories[id];
       if (st.buildingType && st.buildingCompletesAt > 0 && st.buildingCompletesAt <= nowMs) {
-        const canFinish = st.faction === player.faction && (!st.ownerUid || st.ownerUid === player.uid);
+        const canFinish = st.faction === player.faction;
         if (!canFinish) continue;
         const keyToken = `${id}_${st.buildingCompletesAt}`;
         if (completedBuildIdsRef.current.has(keyToken)) continue;
@@ -1757,7 +1838,14 @@ export default function App() {
 
   // ==================== COMBAT & GARRISON HANDLERS ====================
 
+  const battlefieldReady = () => {
+    if (territoriesSyncedRef.current) return true;
+    showToast(lang === 'zh-TW' ? '戰場還在同步，請稍候再操作' : '战场还在同步，请稍候再操作', 'warn');
+    return false;
+  };
+
   const handleAttackTerritory = async (territoryId: string) => {
+    if (!battlefieldReady()) return;
     const now = Date.now();
     const currentPlayer = applyAttackChargeRegen(playerRef.current, now);
     const currentTerritories = territoriesRef.current;
@@ -1878,6 +1966,7 @@ export default function App() {
   };
 
   const handleReinforceTerritory = async (territoryId: string) => {
+    if (!battlefieldReady()) return;
     const meta = TERRITORY_META_MAP[territoryId];
     const target = territories[territoryId];
     if (!meta || !target || target.faction !== player.faction) return;
@@ -1939,6 +2028,7 @@ export default function App() {
   };
 
   const handleUpgradeBuilding = async (territoryId: string, key: BuildingKey) => {
+    if (!battlefieldReady()) return;
     const target = territories[territoryId];
     if (!target || !canManageTerritory(target)) {
       if (target && target.faction === player.faction) {
@@ -1981,6 +2071,7 @@ export default function App() {
   };
 
   const handleSpeedUpBuilding = async (territoryId: string, method: 'card' | 'gems') => {
+    if (!battlefieldReady()) return;
     const target = territories[territoryId];
     if (!target || !target.buildingType || !canManageTerritory(target)) {
       if (target && target.faction === player.faction) {
@@ -2037,6 +2128,7 @@ export default function App() {
   // ==================== GARRISON & RECRUITMENT HANDLERS ====================
 
   const handleDeployGarrison = async (territoryId: string, amount: number) => {
+    if (!battlefieldReady()) return;
     const target = territories[territoryId];
     if (!target || !canManageTerritory(target)) {
       if (target && target.faction === player.faction) {
@@ -2083,6 +2175,7 @@ export default function App() {
   };
 
   const handleRecallGarrison = async (territoryId: string) => {
+    if (!battlefieldReady()) return;
     const target = territories[territoryId];
     const returned = target?.garrisonPlayerCount || 0;
     const returnedPower = target?.garrisonPlayerPower || 0;
@@ -2347,6 +2440,7 @@ export default function App() {
   };
 
   const handleLaunchCampaign = async (territoryId: string) => {
+    if (!battlefieldReady()) return;
     const eligibility = getAttackEligibility(territoryId, player.faction, territories);
     if (!eligibility.canAttack) {
       if (eligibility.reason === 'inland_locked') {
@@ -2460,6 +2554,7 @@ export default function App() {
       )
     );
     setPledgedCampaignIds((prev) => (prev.includes(camp.id) ? prev : [...prev, camp.id]));
+    const previousPlayer = player;
     const nextPlayer: PlayerProfile = { ...player, supply: player.supply - 40 };
     setPlayer(nextPlayer);
     tacticalAudio.playDefense();
@@ -2482,13 +2577,24 @@ export default function App() {
         });
         await syncPlayerToCloud(nextPlayer);
       } catch (err) {
+        setPlayer(previousPlayer);
+        setPledgedCampaignIds((prev) => prev.filter((id) => id !== camp.id));
+        setCampaigns((prev) =>
+          prev.map((item) =>
+            item.id === camp.id
+              ? { ...item, rallyPower: camp.rallyPower, participantCount: camp.participantCount }
+              : item
+          )
+        );
         handleFirestoreError(err, OperationType.UPDATE, `campaigns/${camp.id}`);
       }
     }
   };
 
   const handleExecuteCampaign = async (camp: JointCampaign) => {
-    const target = territories[camp.targetTerritoryId];
+    if (!battlefieldReady()) return;
+    if (campaignExecuteLockRef.current) return;
+    const target = territoriesRef.current[camp.targetTerritoryId];
     const meta = TERRITORY_META_MAP[camp.targetTerritoryId];
     if (!target || !meta) return;
     if (camp.status !== 'rallying') return;
@@ -2524,18 +2630,18 @@ export default function App() {
       await cancelCampaign(lang === 'zh-TW' ? '目標已由己方控制，取消總攻' : '目标已由己方控制，取消总攻');
       return;
     }
-    const campEligibility = getAttackEligibility(camp.targetTerritoryId, camp.faction, territories);
+    const campEligibility = getAttackEligibility(camp.targetTerritoryId, camp.faction, territoriesRef.current);
     if (!campEligibility.canAttack) {
       if (campEligibility.reason === 'inland_locked') {
         await cancelCampaign(t(lang, 'toastCannotAttackLocked'));
       } else if (campEligibility.reason === 'need_coastal_port') {
-        showToast(t(lang, 'toastNeedCoastalPort'), 'warn');
+        await cancelCampaign(t(lang, 'toastNeedCoastalPort'));
       } else if (campEligibility.reason === 'need_sea_range') {
-        showToast(t(lang, 'toastNeedSeaRange'), 'warn');
+        await cancelCampaign(t(lang, 'toastNeedSeaRange'));
       } else if (campEligibility.reason === 'need_land_adjacency') {
-        showToast(t(lang, 'toastNeedAdjacency'), 'warn');
+        await cancelCampaign(t(lang, 'toastNeedAdjacency'));
       } else {
-        showToast(t(lang, 'toastNeedSeaRange'), 'warn');
+        await cancelCampaign(t(lang, 'toastNeedSeaRange'));
       }
       return;
     }
@@ -2544,15 +2650,42 @@ export default function App() {
       return;
     }
 
+    campaignExecuteLockRef.current = true;
+    try {
+    if (authUser) {
+      try {
+        const claimed = await runTransaction(db, async (tx) => {
+          const ref = doc(db, 'campaigns', camp.id);
+          const snap = await tx.get(ref);
+          if (!snap.exists() || snap.data().status !== 'rallying') return false;
+          tx.update(ref, {
+            status: 'completed',
+            rallyPower: camp.rallyPower,
+            participantCount: camp.participantCount,
+            updatedAt: serverTimestamp(),
+          });
+          return true;
+        });
+        if (!claimed) {
+          showToast(lang === 'zh-TW' ? '這場總攻已經執行過了' : '这场总攻已经执行过了', 'warn');
+          return;
+        }
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `campaigns/${camp.id}`);
+        return;
+      }
+    }
+
     // Massive +45% Alliance Synergy Coordinated Strike
+    const liveTarget = territoriesRef.current[camp.targetTerritoryId] || target;
     const totalDamage = Math.round(camp.rallyPower * 1.45);
-    const nextHp = Math.max(0, target.controlHp - totalDamage);
+    const nextHp = Math.max(0, liveTarget.controlHp - totalDamage);
     const captured = nextHp <= 0;
 
     const nextTerritory: TerritoryState = captured
       ? resetCapturedTerritory(
           {
-            ...target,
+            ...liveTarget,
             faction: camp.faction,
             ownerUid: player.uid,
             ownerName: player.displayName,
@@ -2569,13 +2702,13 @@ export default function App() {
           0.75
         )
       : {
-          ...target,
+          ...liveTarget,
           controlHp: nextHp,
-          garrisonPower: Math.max(0, target.garrisonPower - Math.round(totalDamage * 0.3)),
-          garrisonCount: Math.max(0, target.garrisonCount - Math.ceil(totalDamage / 35)),
+          garrisonPower: Math.max(0, liveTarget.garrisonPower - Math.round(totalDamage * 0.3)),
+          garrisonCount: Math.max(0, liveTarget.garrisonCount - Math.ceil(totalDamage / 35)),
         };
 
-    const nextTerritoriesMap = { ...territories, [camp.targetTerritoryId]: nextTerritory };
+    const nextTerritoriesMap = { ...territoriesRef.current, [camp.targetTerritoryId]: nextTerritory };
     setCampaigns((prev) =>
       prev.map((c) => (c.id === camp.id ? { ...c, status: 'completed' } : c))
     );
@@ -2609,19 +2742,6 @@ export default function App() {
       announceNewlyUnlocked(territories, nextTerritoriesMap);
     }
 
-    if (authUser) {
-      try {
-        await updateDoc(doc(db, 'campaigns', camp.id), {
-          status: 'completed',
-          rallyPower: camp.rallyPower,
-          participantCount: camp.participantCount,
-          updatedAt: serverTimestamp(),
-        });
-      } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, `campaigns/${camp.id}`);
-      }
-    }
-
     await Promise.all([
       syncTerritoryToCloud(nextTerritory, captured ? 'capture' : 'combat'),
       syncPlayerToCloud(nextPlayer),
@@ -2640,6 +2760,9 @@ export default function App() {
         captured,
       }),
     ]);
+    } finally {
+      campaignExecuteLockRef.current = false;
+    }
   };
 
   // ==================== SHOP / RECHARGE HANDLERS ====================
@@ -3145,7 +3268,7 @@ export default function App() {
         <PlaguePanel
           lang={lang}
           remainingLabel={formatPlagueRemain(plague.remainingMs, lang)}
-          infection={plague.infection}
+          infection={plagueInfection}
           hits={plagueHits}
           hp={plagueHp}
           maxHp={PLAGUE_ALIEN_HP}
