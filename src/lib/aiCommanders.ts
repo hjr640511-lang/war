@@ -1,4 +1,11 @@
-import { computeClickDamage, computePlayerCombatPower } from '../data/gameConfig';
+import {
+  applyAttackChargeRegen,
+  attackChargeRegenMs,
+  computeClickDamage,
+  computePlayerCombatPower,
+  readAttackCharges,
+  spendAttackCharge,
+} from '../data/gameConfig';
 import {
   getAttackEligibility,
   isTerritoryUnlocked,
@@ -91,6 +98,7 @@ function makeAiProfile(entry: AiRosterEntry, lang: Lang, readyAt: number): Playe
     stealthWings: entry.stealthWings,
     power: 0,
     captures: 0,
+    attackCharges: 8,
     attackCooldownUntil: readyAt,
     lastResourceTick: readyAt,
     lang,
@@ -132,11 +140,34 @@ export interface AiWaveResult {
   lostPlayerTerritoryIds: string[];
 }
 
+function reducePlayerGarrison(
+  target: TerritoryState,
+  nextCount: number
+): Pick<TerritoryState, 'garrisonPlayerCount' | 'garrisonPlayerPower'> {
+  const lost = Math.max(0, target.garrisonCount - nextCount);
+  const playerCount = target.garrisonPlayerCount || 0;
+  const playerPower = target.garrisonPlayerPower || 0;
+  if (playerCount <= 0 || lost <= 0) {
+    return { garrisonPlayerCount: playerCount, garrisonPlayerPower: playerPower };
+  }
+  const kept = Math.max(0, playerCount - lost);
+  return {
+    garrisonPlayerCount: kept,
+    garrisonPlayerPower: Math.round(playerPower * (kept / playerCount)),
+  };
+}
+
 function pickReadyCommander(commanders: PlayerProfile[], faction: Faction, now: number): PlayerProfile | null {
   let chosen: PlayerProfile | null = null;
   for (const commander of commanders) {
-    if (commander.faction !== faction || commander.attackCooldownUntil > now) continue;
-    if (!chosen || commander.attackCooldownUntil < chosen.attackCooldownUntil) chosen = commander;
+    if (commander.faction !== faction) continue;
+    const ready = applyAttackChargeRegen(commander, now);
+    const waitMs = ready.attackCooldownUntil - now;
+    const resting = waitMs > attackChargeRegenMs(ready) + 250;
+    const canAttack = !resting && readAttackCharges(ready) > 0;
+    const canAct = canAttack || (!resting && ready.attackCooldownUntil <= now);
+    if (!canAct) continue;
+    if (!chosen || ready.attackCooldownUntil < chosen.attackCooldownUntil) chosen = ready;
   }
   return chosen;
 }
@@ -227,98 +258,110 @@ export function runAiWave(
       continue;
     }
 
-    const chosen = attackTargets[0];
-    if (!chosen) {
+    let acting = applyAttackChargeRegen(actor, now);
+    const actorName = aiDisplayName(acting.uid, lang, acting.displayName);
+    let attacked = false;
+
+    while (readAttackCharges(acting) > 0) {
+      const nextTargets = listAttackTargets(faction, nextTerritories);
+      const chosen = nextTargets[0];
+      if (!chosen) break;
+      const target = nextTerritories[chosen.id];
+      const meta = TERRITORY_META_MAP[chosen.id];
+      if (!target || !meta) break;
+      const spent = spendAttackCharge(acting, now);
+      if (!spent) break;
+      acting = spent;
+      attacked = true;
+
+      const { damage: baseDamage } = computeClickDamage(acting, target, 0);
+      const damage = Math.max(4, Math.round(baseDamage * (0.9 + Math.random() * 0.18)));
+      const nextHp = Math.max(0, target.controlHp - damage);
+      const captured = nextHp <= 0;
+      const nextCount = captured ? 10 : Math.max(0, target.garrisonCount - Math.ceil(damage / 50));
+
+      const nextTerritory: TerritoryState = captured
+        ? {
+            ...resetCapturedTerritory(
+              {
+                ...target,
+                faction: acting.faction,
+                ownerUid: acting.uid,
+                ownerName: actorName,
+                allianceId: '',
+                allianceTag: '',
+                garrisonPower: 32,
+                garrisonCount: 10,
+                garrisonOwnerUid: acting.uid,
+                garrisonOwnerName: actorName,
+                garrisonPlayerCount: 0,
+                garrisonPlayerPower: 0,
+              },
+              meta,
+              0.62
+            ),
+            updatedAt: now,
+          }
+        : {
+            ...target,
+            controlHp: nextHp,
+            garrisonPower: Math.max(0, target.garrisonPower - Math.round(damage * 0.18)),
+            garrisonCount: nextCount,
+            ...reducePlayerGarrison(target, nextCount),
+            updatedAt: now,
+          };
+
+      nextTerritories[chosen.id] = nextTerritory;
+      if (!touchedIds.includes(chosen.id)) touchedIds.push(chosen.id);
+      strikes.push({
+        territoryId: chosen.id,
+        faction: acting.faction,
+        damage,
+        captured,
+        launchFromId: chosen.launchFromId,
+      });
+
+      reports.push({
+        id: makeReportId(),
+        type: captured ? 'capture' : target.garrisonCount > 0 ? 'defense' : 'attack',
+        territoryId: chosen.id,
+        territoryNameTw: meta.nameTw,
+        territoryNameCn: meta.nameCn,
+        attackerUid: acting.uid,
+        attackerName: actorName,
+        attackerFaction: acting.faction,
+        allianceTag: '',
+        defenderFaction: target.faction,
+        damage,
+        remainingHp: nextTerritory.controlHp,
+        captured,
+        visibility: 'public',
+        createdAt: now,
+      });
+
+      if (captured) {
+        capturedIds.push(chosen.id);
+        acting = { ...acting, captures: acting.captures + 1 };
+        if (target.ownerUid === playerUid || target.garrisonOwnerUid === playerUid) {
+          lostPlayerTerritoryIds.push(chosen.id);
+        }
+      }
+    }
+
+    if (!attacked) {
       nextCommanders[actorIndex] = {
-        ...actor,
+        ...acting,
         attackCooldownUntil: now + 5000,
       };
       continue;
     }
 
-    const target = nextTerritories[chosen.id];
-    const meta = TERRITORY_META_MAP[chosen.id];
-    if (!target || !meta) continue;
-
-    const { damage: baseDamage } = computeClickDamage(actor, target, 0);
-    const damage = Math.max(4, Math.round(baseDamage * (0.9 + Math.random() * 0.18)));
-    const nextHp = Math.max(0, target.controlHp - damage);
-    const captured = nextHp <= 0;
-    const actorName = aiDisplayName(actor.uid, lang, actor.displayName);
-
-    const nextTerritory: TerritoryState = captured
-      ? {
-          ...resetCapturedTerritory(
-            {
-              ...target,
-              faction: actor.faction,
-              ownerUid: actor.uid,
-              ownerName: actorName,
-              allianceId: '',
-              allianceTag: '',
-              garrisonPower: 32,
-              garrisonCount: 10,
-              garrisonOwnerUid: actor.uid,
-              garrisonOwnerName: actorName,
-              garrisonPlayerCount: 0,
-              garrisonPlayerPower: 0,
-            },
-            meta,
-            0.62
-          ),
-          updatedAt: now,
-        }
-      : {
-          ...target,
-          controlHp: nextHp,
-          garrisonPower: Math.max(0, target.garrisonPower - Math.round(damage * 0.18)),
-          garrisonCount: Math.max(0, target.garrisonCount - Math.ceil(damage / 50)),
-          updatedAt: now,
-        };
-
-    nextTerritories[chosen.id] = nextTerritory;
-    touchedIds.push(chosen.id);
-    strikes.push({
-      territoryId: chosen.id,
-      faction: actor.faction,
-      damage,
-      captured,
-      launchFromId: chosen.launchFromId,
-    });
-
     const updatedActor: PlayerProfile = {
-      ...actor,
+      ...acting,
       displayName: actorName,
-      captures: actor.captures + (captured ? 1 : 0),
-      attackCooldownUntil: nextCooldown(now),
     };
     updatedActor.power = computePlayerCombatPower(updatedActor);
     nextCommanders[actorIndex] = updatedActor;
-
-    reports.push({
-      id: makeReportId(),
-      type: captured ? 'capture' : 'attack',
-      territoryId: chosen.id,
-      territoryNameTw: meta.nameTw,
-      territoryNameCn: meta.nameCn,
-      attackerUid: actor.uid,
-      attackerName: actorName,
-      attackerFaction: actor.faction,
-      allianceTag: '',
-      defenderFaction: target.faction,
-      damage,
-      remainingHp: nextTerritory.controlHp,
-      captured,
-      visibility: 'public',
-      createdAt: now,
-    });
-
-    if (captured) {
-      capturedIds.push(chosen.id);
-      if (target.ownerUid === playerUid || target.garrisonOwnerUid === playerUid) {
-        lostPlayerTerritoryIds.push(chosen.id);
-      }
-    }
   }
 
   return {

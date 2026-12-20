@@ -9,6 +9,7 @@ interface SyncGateModalProps {
   lang: Lang;
   checking: boolean;
   notice?: string;
+  noticeTitle?: string;
   onChangeLang: (lang: Lang) => void;
   onSignInGoogle: () => void;
   onOpenGuide: () => void;
@@ -18,6 +19,7 @@ export const SyncGateModal: React.FC<SyncGateModalProps> = ({
   lang,
   checking,
   notice,
+  noticeTitle,
   onChangeLang,
   onSignInGoogle,
   onOpenGuide,
@@ -87,7 +89,7 @@ export const SyncGateModal: React.FC<SyncGateModalProps> = ({
         <div className="space-y-2">
           <h2 className="text-lg font-semibold text-white">
             {notice
-              ? t(lang, 'sessionTakenTitle')
+              ? noticeTitle || t(lang, 'sessionTakenTitle')
               : lang === 'zh-TW'
                 ? '進入戰場前請先同步'
                 : '进入战场前请先同步'}

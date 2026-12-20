@@ -143,6 +143,11 @@ export function computePlayerCombatPower(player: PlayerProfile): number {
 
 export const ATTACK_CHARGE_MAX = 8;
 export const ATTACK_CHARGE_REGEN_MS = 3000;
+export const ATTACK_CHARGE_STEALTH_REGEN_MS = 2000;
+
+export function attackChargeRegenMs(player: Pick<PlayerProfile, 'stealthWings'>): number {
+  return player.stealthWings > 0 ? ATTACK_CHARGE_STEALTH_REGEN_MS : ATTACK_CHARGE_REGEN_MS;
+}
 export const ATTACK_CLICK_SUPPLY_COST = 4;
 export const ATTACK_CLICK_GOLD = 4;
 
@@ -159,10 +164,11 @@ export function applyAttackChargeRegen(player: PlayerProfile, now: number): Play
     if (player.attackCharges === ATTACK_CHARGE_MAX && nextAt === 0) return player;
     return { ...player, attackCharges: ATTACK_CHARGE_MAX, attackCooldownUntil: 0 };
   }
-  if (nextAt <= 0) nextAt = now + ATTACK_CHARGE_REGEN_MS;
+  const regenMs = attackChargeRegenMs(player);
+  if (nextAt <= 0) nextAt = now + regenMs;
   while (charges < ATTACK_CHARGE_MAX && now >= nextAt) {
     charges += 1;
-    nextAt += ATTACK_CHARGE_REGEN_MS;
+    nextAt += regenMs;
   }
   if (charges >= ATTACK_CHARGE_MAX) nextAt = 0;
   if (charges === player.attackCharges && nextAt === player.attackCooldownUntil) return player;
@@ -173,7 +179,7 @@ export function spendAttackCharge(player: PlayerProfile, now: number): PlayerPro
   const ready = applyAttackChargeRegen(player, now);
   const charges = readAttackCharges(ready);
   if (charges <= 0) return null;
-  const nextAt = ready.attackCooldownUntil > now ? ready.attackCooldownUntil : now + ATTACK_CHARGE_REGEN_MS;
+  const nextAt = ready.attackCooldownUntil > now ? ready.attackCooldownUntil : now + attackChargeRegenMs(ready);
   return {
     ...ready,
     attackCharges: charges - 1,
@@ -310,10 +316,10 @@ export const ELITE_UNITS: EliteUnitPack[] = [
     image: ASSETS.stealthWings,
     nameTw: '匿蹤戰機聯隊',
     nameCn: '隐身战机联队',
-    roleTw: '制空急襲 · 個人冷卻 -3 秒',
-    roleCn: '制空急袭 · 个人冷却 -3 秒',
-    descTw: '提供全場最高單次打擊火力與聯盟戰役協同加成，並顯著縮短個人攻城冷卻。',
-    descCn: '提供全场最高单次打击火力与联盟战役协同加成，并显著缩短个人攻城冷却。',
+    roleTw: '制空急襲 · 攻擊次數回復加快',
+    roleCn: '制空急袭 · 攻击次数回复加快',
+    descTw: '提供全場最高單次打擊火力與聯盟戰役協同加成，攻擊次數改為每 2 秒回復 1 次。',
+    descCn: '提供全场最高单次打击火力与联盟战役协同加成，攻击次数改为每 2 秒回复 1 次。',
     gemCost: 180,
     goldCost: 900,
     powerGain: 75,
