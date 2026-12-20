@@ -123,6 +123,64 @@ function readSavedGuestWorld(): LocalWorldSave | null {
   }
 }
 
+function readBuildingLevel(value: unknown, fallback: number): number {
+  return typeof value === 'number' && Number.isFinite(value)
+    ? Math.max(0, Math.min(5, Math.floor(value)))
+    : fallback;
+}
+
+function mergeTerritoryState(base: TerritoryState, incoming: Partial<TerritoryState>): TerritoryState {
+  const buildingType =
+    incoming.buildingType === 'finance' ||
+    incoming.buildingType === 'foundry' ||
+    incoming.buildingType === 'depot' ||
+    incoming.buildingType === 'fortress'
+      ? incoming.buildingType
+      : '';
+  return {
+    ...base,
+    ...incoming,
+    id: base.id,
+    bFinanceLv: readBuildingLevel(incoming.bFinanceLv, base.bFinanceLv),
+    bFoundryLv: readBuildingLevel(incoming.bFoundryLv, base.bFoundryLv),
+    bDepotLv: readBuildingLevel(incoming.bDepotLv, base.bDepotLv),
+    bFortressLv: readBuildingLevel(incoming.bFortressLv, base.bFortressLv),
+    buildingType,
+    buildingCompletesAt:
+      typeof incoming.buildingCompletesAt === 'number' && Number.isFinite(incoming.buildingCompletesAt)
+        ? incoming.buildingCompletesAt
+        : 0,
+    garrisonPlayerCount: base.garrisonPlayerCount || 0,
+    garrisonPlayerPower: base.garrisonPlayerPower || 0,
+  };
+}
+
+function territoryCloudDocument(territory: TerritoryState) {
+  return {
+    id: territory.id,
+    faction: territory.faction,
+    originalFaction: territory.originalFaction,
+    ownerUid: territory.ownerUid,
+    ownerName: territory.ownerName,
+    allianceId: territory.allianceId,
+    allianceTag: territory.allianceTag,
+    controlHp: Math.floor(territory.controlHp),
+    maxHp: Math.floor(territory.maxHp),
+    garrisonPower: Math.floor(territory.garrisonPower),
+    garrisonCount: Math.floor(territory.garrisonCount),
+    garrisonOwnerUid: territory.garrisonOwnerUid,
+    garrisonOwnerName: territory.garrisonOwnerName,
+    bFinanceLv: readBuildingLevel(territory.bFinanceLv, territory.bFinanceLv || 1),
+    bFoundryLv: readBuildingLevel(territory.bFoundryLv, territory.bFoundryLv || 1),
+    bDepotLv: readBuildingLevel(territory.bDepotLv, territory.bDepotLv || 1),
+    bFortressLv: readBuildingLevel(territory.bFortressLv, territory.bFortressLv || 1),
+    buildingType: territory.buildingType || '',
+    buildingCompletesAt: Math.floor(territory.buildingCompletesAt || 0),
+    visibility: 'public' as const,
+    updatedAt: serverTimestamp(),
+  };
+}
+
 function buildInitialTerritories(): Record<string, TerritoryState> {
   const out: Record<string, TerritoryState> = {};
   for (const meta of TERRITORIES) {
@@ -197,34 +255,34 @@ export default function App() {
   });
 
   const [territories, setTerritories] = useState<Record<string, TerritoryState>>(() => {
-    const saved = readSavedGuestProfile() ? readSavedGuestWorld() : null;
+    const saved = readSavedGuestWorld();
     if (!saved) return buildInitialTerritories();
     const base = buildInitialTerritories();
     for (const id of Object.keys(base)) {
-      if (saved.territories[id]) base[id] = { ...base[id], ...saved.territories[id] };
+      if (saved.territories[id]) base[id] = mergeTerritoryState(base[id], saved.territories[id]);
     }
     return base;
   });
   const [allPlayers, setAllPlayers] = useState<PlayerProfile[]>([]);
   const [aiCommanders, setAiCommanders] = useState<PlayerProfile[]>(() => {
-    const saved = readSavedGuestProfile() ? readSavedGuestWorld() : null;
+    const saved = readSavedGuestWorld();
     if (saved?.aiCommanders?.length) return saved.aiCommanders;
     return createAiCommanders(lang);
   });
   const [alliances, setAlliances] = useState<Alliance[]>(() => {
-    const saved = readSavedGuestProfile() ? readSavedGuestWorld() : null;
+    const saved = readSavedGuestWorld();
     return saved?.alliances || [];
   });
   const [campaigns, setCampaigns] = useState<JointCampaign[]>(() => {
-    const saved = readSavedGuestProfile() ? readSavedGuestWorld() : null;
+    const saved = readSavedGuestWorld();
     return saved?.campaigns || [];
   });
   const [reports, setReports] = useState<BattleReport[]>(() => {
-    const saved = readSavedGuestProfile() ? readSavedGuestWorld() : null;
+    const saved = readSavedGuestWorld();
     return saved?.reports || [];
   });
   const [pledgedCampaignIds, setPledgedCampaignIds] = useState<string[]>(() => {
-    const saved = readSavedGuestProfile() ? readSavedGuestWorld() : null;
+    const saved = readSavedGuestWorld();
     return saved?.pledgedCampaignIds || [];
   });
 
@@ -336,6 +394,8 @@ export default function App() {
           }
         } catch (err) {
           console.error('Failed loading player doc:', err);
+          // A missing profile can be denied by rules that read resource.data.
+          setNeedsSetup(true);
         }
       }
     });
@@ -345,10 +405,9 @@ export default function App() {
   // Persist guest profile and local battlefield. Resource ticks happen every second,
   // so those writes are batched; other profile changes still save immediately.
   useEffect(() => {
-    if (authUser || needsSetup) return;
-    const saveGuest = () => {
+    if (!authReady || !authUser || needsSetup) return;
+    const saveWorld = () => {
       try {
-        localStorage.setItem(LOCAL_PROFILE_KEY, JSON.stringify(playerRef.current));
         const world: LocalWorldSave = {
           territories: territoriesRef.current,
           alliances: alliancesRef.current,
@@ -362,14 +421,14 @@ export default function App() {
         // ignore quota errors
       }
     };
-    const timer = window.setInterval(saveGuest, 4000);
-    window.addEventListener('pagehide', saveGuest);
+    const timer = window.setInterval(saveWorld, 4000);
+    window.addEventListener('pagehide', saveWorld);
     return () => {
-      saveGuest();
+      saveWorld();
       window.clearInterval(timer);
-      window.removeEventListener('pagehide', saveGuest);
+      window.removeEventListener('pagehide', saveWorld);
     };
-  }, [authUser, needsSetup]);
+  }, [authReady, authUser, needsSetup]);
 
   useEffect(() => {
     if (authUser || needsSetup) return;
@@ -400,11 +459,9 @@ export default function App() {
             const localAt = aiTouchedAtRef.current[data.id] ?? 0;
             if (localAt > remoteAt) return;
             if (localAt > 0) delete aiTouchedAtRef.current[data.id];
-            next[data.id] = {
-              ...data,
-              garrisonPlayerCount: prev[data.id]?.garrisonPlayerCount || 0,
-              garrisonPlayerPower: prev[data.id]?.garrisonPlayerPower || 0,
-            };
+            const meta = TERRITORY_META_MAP[data.id];
+            const base = prev[data.id] || createDefaultTerritoryState(meta);
+            next[data.id] = mergeTerritoryState(base, data);
           });
           return next;
         });
@@ -575,72 +632,75 @@ export default function App() {
     ) => {
       if (!authUser) return;
       const ref = doc(db, 'territories', nextTerritory.id);
+      const actionUpdate =
+        action === 'combat'
+          ? {
+              faction: nextTerritory.faction,
+              ownerUid: nextTerritory.ownerUid,
+              ownerName: nextTerritory.ownerName,
+              allianceId: nextTerritory.allianceId,
+              allianceTag: nextTerritory.allianceTag,
+              controlHp: Math.floor(nextTerritory.controlHp),
+              garrisonPower: Math.floor(nextTerritory.garrisonPower),
+              garrisonCount: Math.floor(nextTerritory.garrisonCount),
+              garrisonOwnerUid: nextTerritory.garrisonOwnerUid,
+              garrisonOwnerName: nextTerritory.garrisonOwnerName,
+              updatedAt: serverTimestamp(),
+            }
+          : action === 'garrison'
+            ? {
+                garrisonPower: Math.floor(nextTerritory.garrisonPower),
+                garrisonCount: Math.floor(nextTerritory.garrisonCount),
+                garrisonOwnerUid: nextTerritory.garrisonOwnerUid,
+                garrisonOwnerName: nextTerritory.garrisonOwnerName,
+                updatedAt: serverTimestamp(),
+              }
+            : {
+                maxHp: Math.floor(nextTerritory.maxHp),
+                controlHp: Math.floor(nextTerritory.controlHp),
+                bFinanceLv: readBuildingLevel(nextTerritory.bFinanceLv, nextTerritory.bFinanceLv || 1),
+                bFoundryLv: readBuildingLevel(nextTerritory.bFoundryLv, nextTerritory.bFoundryLv || 1),
+                bDepotLv: readBuildingLevel(nextTerritory.bDepotLv, nextTerritory.bDepotLv || 1),
+                bFortressLv: readBuildingLevel(nextTerritory.bFortressLv, nextTerritory.bFortressLv || 1),
+                buildingType: nextTerritory.buildingType || '',
+                buildingCompletesAt: Math.floor(nextTerritory.buildingCompletesAt || 0),
+                updatedAt: serverTimestamp(),
+              };
+
+      const createTerritory = () => setDoc(ref, territoryCloudDocument(nextTerritory));
+
       try {
-        const snap = await getDoc(ref);
-        if (!snap.exists()) {
-          await setDoc(ref, {
-            id: nextTerritory.id,
-            faction: nextTerritory.faction,
-            originalFaction: nextTerritory.originalFaction,
-            ownerUid: nextTerritory.ownerUid,
-            ownerName: nextTerritory.ownerName,
-            allianceId: nextTerritory.allianceId,
-            allianceTag: nextTerritory.allianceTag,
-            controlHp: Math.floor(nextTerritory.controlHp),
-            maxHp: Math.floor(nextTerritory.maxHp),
-            garrisonPower: Math.floor(nextTerritory.garrisonPower),
-            garrisonCount: Math.floor(nextTerritory.garrisonCount),
-            garrisonOwnerUid: nextTerritory.garrisonOwnerUid,
-            garrisonOwnerName: nextTerritory.garrisonOwnerName,
-            bFinanceLv: nextTerritory.bFinanceLv,
-            bFoundryLv: nextTerritory.bFoundryLv,
-            bDepotLv: nextTerritory.bDepotLv,
-            bFortressLv: nextTerritory.bFortressLv,
-            buildingType: nextTerritory.buildingType,
-            buildingCompletesAt: nextTerritory.buildingCompletesAt,
-            visibility: 'public',
-            updatedAt: serverTimestamp(),
-          });
-        } else if (action === 'combat') {
-          await updateDoc(ref, {
-            faction: nextTerritory.faction,
-            ownerUid: nextTerritory.ownerUid,
-            ownerName: nextTerritory.ownerName,
-            allianceId: nextTerritory.allianceId,
-            allianceTag: nextTerritory.allianceTag,
-            controlHp: Math.floor(nextTerritory.controlHp),
-            garrisonPower: Math.floor(nextTerritory.garrisonPower),
-            garrisonCount: Math.floor(nextTerritory.garrisonCount),
-            garrisonOwnerUid: nextTerritory.garrisonOwnerUid,
-            garrisonOwnerName: nextTerritory.garrisonOwnerName,
-            updatedAt: serverTimestamp(),
-          });
-        } else if (action === 'garrison') {
-          await updateDoc(ref, {
-            garrisonPower: Math.floor(nextTerritory.garrisonPower),
-            garrisonCount: Math.floor(nextTerritory.garrisonCount),
-            garrisonOwnerUid: nextTerritory.garrisonOwnerUid,
-            garrisonOwnerName: nextTerritory.garrisonOwnerName,
-            updatedAt: serverTimestamp(),
-          });
+        let exists: boolean | null = null;
+        try {
+          const snap = await getDoc(ref);
+          exists = snap.exists();
+        } catch {
+          // Rules that read resource.data deny reads of a document that does not exist yet.
+          exists = null;
+        }
+
+        if (exists === false) {
+          await createTerritory();
+        } else if (exists === true) {
+          await updateDoc(ref, actionUpdate);
         } else {
-          await updateDoc(ref, {
-            maxHp: Math.floor(nextTerritory.maxHp),
-            controlHp: Math.floor(nextTerritory.controlHp),
-            bFinanceLv: nextTerritory.bFinanceLv,
-            bFoundryLv: nextTerritory.bFoundryLv,
-            bDepotLv: nextTerritory.bDepotLv,
-            bFortressLv: nextTerritory.bFortressLv,
-            buildingType: nextTerritory.buildingType,
-            buildingCompletesAt: nextTerritory.buildingCompletesAt,
-            updatedAt: serverTimestamp(),
-          });
+          try {
+            await updateDoc(ref, actionUpdate);
+          } catch {
+            await createTerritory();
+          }
         }
       } catch (err) {
-        handleFirestoreError(err, OperationType.WRITE, `territories/${nextTerritory.id}`);
+        console.error('Failed saving territory:', nextTerritory.id, err);
+        showToast(
+          langRef.current === 'zh-TW'
+            ? '戰場進度未能同步，重新整理後建設等級可能回到原狀'
+            : '战场进度未能同步，重新整理后建设等级可能回到原状',
+          'warn'
+        );
       }
     },
-    [authUser]
+    [authUser, showToast]
   );
 
   // Helper: append battle report locally and to Firestore

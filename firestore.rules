@@ -224,7 +224,7 @@ service cloud.firestore {
 
     // 1. Players (Public game state only; zero PII)
     match /players/{playerId} {
-      allow get: if isValidId(playerId) && existing().visibility == 'public';
+      allow get: if isValidId(playerId) && (resource == null || existing().visibility == 'public');
       allow list: if existing().visibility == 'public';
       allow create: if isVerifiedUser()
         && isValidId(playerId)
@@ -252,7 +252,7 @@ service cloud.firestore {
 
     // 2. Territories (Shared live Cross-Strait administrative regions)
     match /territories/{territoryId} {
-      allow get: if isValidId(territoryId) && existing().visibility == 'public';
+      allow get: if isValidId(territoryId) && (resource == null || existing().visibility == 'public');
       allow list: if existing().visibility == 'public';
       allow create: if isVerifiedUser()
         && isValidId(territoryId)
@@ -295,7 +295,7 @@ service cloud.firestore {
 
     // 3. Alliances & Members Subcollection
     match /alliances/{allianceId} {
-      allow get: if isValidId(allianceId) && existing().visibility == 'public';
+      allow get: if isValidId(allianceId) && (resource == null || existing().visibility == 'public');
       allow list: if existing().visibility == 'public';
       allow create: if isVerifiedUser()
         && isValidId(allianceId)
@@ -333,7 +333,7 @@ service cloud.firestore {
         && existing().memberCount <= 1;
 
       match /members/{memberId} {
-        allow get: if isValidId(allianceId) && isValidId(memberId) && existing().visibility == 'public';
+        allow get: if isValidId(allianceId) && isValidId(memberId) && (resource == null || existing().visibility == 'public');
         allow list: if isValidId(allianceId) && existing().visibility == 'public';
         allow create: if isVerifiedUser()
           && isValidId(allianceId)
@@ -375,7 +375,7 @@ service cloud.firestore {
 
     // 4. Joint Campaigns & Pledges Subcollection (Terminal State Locked)
     match /campaigns/{campaignId} {
-      allow get: if isValidId(campaignId) && existing().visibility == 'public';
+      allow get: if isValidId(campaignId) && (resource == null || existing().visibility == 'public');
       allow list: if existing().visibility == 'public';
       allow create: if isVerifiedUser()
         && isValidId(campaignId)
@@ -415,7 +415,7 @@ service cloud.firestore {
       allow delete: if false;
 
       match /pledges/{pledgeId} {
-        allow get: if isValidId(campaignId) && isValidId(pledgeId) && existing().visibility == 'public';
+        allow get: if isValidId(campaignId) && isValidId(pledgeId) && (resource == null || existing().visibility == 'public');
         allow list: if isValidId(campaignId) && existing().visibility == 'public';
         allow create: if isVerifiedUser()
           && isValidId(campaignId)
@@ -433,7 +433,7 @@ service cloud.firestore {
 
     // 5. Battle Reports (Immutable Append-Only Live Feed)
     match /battle_reports/{reportId} {
-      allow get: if isValidId(reportId) && existing().visibility == 'public';
+      allow get: if isValidId(reportId) && (resource == null || existing().visibility == 'public');
       allow list: if existing().visibility == 'public';
       allow create: if isVerifiedUser()
         && isValidId(reportId)
