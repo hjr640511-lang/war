@@ -33,7 +33,7 @@ export interface AttackEligibility {
   canAttack: boolean;
   mode?: 'land' | 'sea';
   launchFromId?: string;
-  reason?: 'friendly' | 'inland_locked' | 'need_land_adjacency' | 'need_coastal_port';
+  reason?: 'friendly' | 'inland_locked' | 'need_land_adjacency' | 'need_coastal_port' | 'need_sea_range';
   requiredNeighborIds?: string[];
 }
 
@@ -51,6 +51,9 @@ export interface TerritoryState {
   garrisonCount: number;
   garrisonOwnerUid: string;
   garrisonOwnerName: string;
+  /** Troops this commander personally deployed; not written to Firestore. */
+  garrisonPlayerCount?: number;
+  garrisonPlayerPower?: number;
   bFinanceLv: number;
   bFoundryLv: number;
   bDepotLv: number;

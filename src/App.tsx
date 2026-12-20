@@ -82,7 +82,45 @@ import type {
 } from './types/game';
 
 const LOCAL_PROFILE_KEY = 'strait_war_local_profile_v1';
+const LOCAL_WORLD_KEY = 'strait_war_local_world_v1';
 const LOCAL_LANG_KEY = 'strait_war_lang_v1';
+
+interface LocalWorldSave {
+  territories: Record<string, TerritoryState>;
+  alliances: Alliance[];
+  campaigns: JointCampaign[];
+  reports: BattleReport[];
+  aiCommanders: PlayerProfile[];
+  pledgedCampaignIds: string[];
+}
+
+function readSavedGuestProfile(): PlayerProfile | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem(LOCAL_PROFILE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as PlayerProfile;
+    if (!parsed || !parsed.uid || !parsed.faction) return null;
+    // Older builds wrote the placeholder commander before setup finished.
+    if (parsed.uid === 'guest_commander') return null;
+    return { ...parsed, lastResourceTick: Date.now() };
+  } catch {
+    return null;
+  }
+}
+
+function readSavedGuestWorld(): LocalWorldSave | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem(LOCAL_WORLD_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as LocalWorldSave;
+    if (!parsed || !parsed.territories || typeof parsed.territories !== 'object') return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
 
 function buildInitialTerritories(): Record<string, TerritoryState> {
   const out: Record<string, TerritoryState> = {};
@@ -150,34 +188,44 @@ export default function App() {
   // Auth state
   const [authUser, setAuthUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
-  const [needsSetup, setNeedsSetup] = useState(false);
+  const [needsSetup, setNeedsSetup] = useState(() => !readSavedGuestProfile());
 
   // Core game entities
   const [player, setPlayer] = useState<PlayerProfile>(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const raw = localStorage.getItem(LOCAL_PROFILE_KEY);
-        if (raw) {
-          const parsed = JSON.parse(raw) as PlayerProfile;
-          if (parsed && parsed.uid && parsed.faction) {
-            return { ...parsed, lastResourceTick: Date.now() };
-          }
-        }
-      } catch {
-        // ignore local storage parse error
-      }
-    }
-    return makeDefaultPlayer('guest_commander', '前線指揮官', 'TW', 'zh-TW');
+    return readSavedGuestProfile() || makeDefaultPlayer('guest_commander', '前線指揮官', 'TW', 'zh-TW');
   });
 
-  const [territories, setTerritories] = useState<Record<string, TerritoryState>>(
-    buildInitialTerritories
-  );
+  const [territories, setTerritories] = useState<Record<string, TerritoryState>>(() => {
+    const saved = readSavedGuestProfile() ? readSavedGuestWorld() : null;
+    if (!saved) return buildInitialTerritories();
+    const base = buildInitialTerritories();
+    for (const id of Object.keys(base)) {
+      if (saved.territories[id]) base[id] = { ...base[id], ...saved.territories[id] };
+    }
+    return base;
+  });
   const [allPlayers, setAllPlayers] = useState<PlayerProfile[]>([]);
-  const [aiCommanders, setAiCommanders] = useState<PlayerProfile[]>(() => createAiCommanders(lang));
-  const [alliances, setAlliances] = useState<Alliance[]>([]);
-  const [campaigns, setCampaigns] = useState<JointCampaign[]>([]);
-  const [reports, setReports] = useState<BattleReport[]>([]);
+  const [aiCommanders, setAiCommanders] = useState<PlayerProfile[]>(() => {
+    const saved = readSavedGuestProfile() ? readSavedGuestWorld() : null;
+    if (saved?.aiCommanders?.length) return saved.aiCommanders;
+    return createAiCommanders(lang);
+  });
+  const [alliances, setAlliances] = useState<Alliance[]>(() => {
+    const saved = readSavedGuestProfile() ? readSavedGuestWorld() : null;
+    return saved?.alliances || [];
+  });
+  const [campaigns, setCampaigns] = useState<JointCampaign[]>(() => {
+    const saved = readSavedGuestProfile() ? readSavedGuestWorld() : null;
+    return saved?.campaigns || [];
+  });
+  const [reports, setReports] = useState<BattleReport[]>(() => {
+    const saved = readSavedGuestProfile() ? readSavedGuestWorld() : null;
+    return saved?.reports || [];
+  });
+  const [pledgedCampaignIds, setPledgedCampaignIds] = useState<string[]>(() => {
+    const saved = readSavedGuestProfile() ? readSavedGuestWorld() : null;
+    return saved?.pledgedCampaignIds || [];
+  });
 
   // Map selection & UI feedback
   const [selectedId, setSelectedId] = useState<string | null>('tw_taipei');
@@ -190,6 +238,10 @@ export default function App() {
   const completedBuildIdsRef = useRef<Set<string>>(new Set());
   const territoriesRef = useRef(territories);
   const aiCommandersRef = useRef(aiCommanders);
+  const alliancesRef = useRef(alliances);
+  const campaignsRef = useRef(campaigns);
+  const reportsRef = useRef(reports);
+  const pledgedCampaignIdsRef = useRef(pledgedCampaignIds);
   const playerRef = useRef(player);
   const langRef = useRef(lang);
   const needsSetupRef = useRef(needsSetup);
@@ -197,6 +249,10 @@ export default function App() {
   const resourceTickRef = useRef(false);
   territoriesRef.current = territories;
   aiCommandersRef.current = aiCommanders;
+  alliancesRef.current = alliances;
+  campaignsRef.current = campaigns;
+  reportsRef.current = reports;
+  pledgedCampaignIdsRef.current = pledgedCampaignIds;
   playerRef.current = player;
   langRef.current = lang;
   needsSetupRef.current = needsSetup;
@@ -250,8 +306,12 @@ export default function App() {
 
   // Show setup screen if first visit as guest
   useEffect(() => {
-    const saved = localStorage.getItem(LOCAL_PROFILE_KEY);
-    if (!saved && authReady && !authUser) {
+    if (
+      authReady &&
+      !authUser &&
+      !readSavedGuestProfile() &&
+      playerRef.current.uid === 'guest_commander'
+    ) {
       setNeedsSetup(true);
     }
   }, [authReady, authUser]);
@@ -284,13 +344,22 @@ export default function App() {
     return unsub;
   }, []);
 
-  // Persist guest profile locally. Resource ticks happen every second, so those
-  // writes are batched; other profile changes still save immediately.
+  // Persist guest profile and local battlefield. Resource ticks happen every second,
+  // so those writes are batched; other profile changes still save immediately.
   useEffect(() => {
-    if (authUser) return;
+    if (authUser || needsSetup) return;
     const saveGuest = () => {
       try {
         localStorage.setItem(LOCAL_PROFILE_KEY, JSON.stringify(playerRef.current));
+        const world: LocalWorldSave = {
+          territories: territoriesRef.current,
+          alliances: alliancesRef.current,
+          campaigns: campaignsRef.current,
+          reports: reportsRef.current,
+          aiCommanders: aiCommandersRef.current,
+          pledgedCampaignIds: pledgedCampaignIdsRef.current,
+        };
+        localStorage.setItem(LOCAL_WORLD_KEY, JSON.stringify(world));
       } catch {
         // ignore quota errors
       }
@@ -302,10 +371,10 @@ export default function App() {
       window.clearInterval(timer);
       window.removeEventListener('pagehide', saveGuest);
     };
-  }, [authUser]);
+  }, [authUser, needsSetup]);
 
   useEffect(() => {
-    if (authUser) return;
+    if (authUser || needsSetup) return;
     if (resourceTickRef.current) {
       resourceTickRef.current = false;
       return;
@@ -315,11 +384,11 @@ export default function App() {
     } catch {
       // ignore quota errors
     }
-  }, [player, authUser]);
+  }, [player, authUser, needsSetup]);
 
   // Live Firestore subscriptions (public game collections bounded with where + limit)
   useEffect(() => {
-    if (!authReady) return;
+    if (!authReady || !authUser) return;
 
     const unsubTerritories = onSnapshot(
       query(collection(db, 'territories'), where('visibility', '==', 'public'), limit(80)),
@@ -333,7 +402,11 @@ export default function App() {
             const localAt = aiTouchedAtRef.current[data.id] ?? 0;
             if (localAt > remoteAt) return;
             if (localAt > 0) delete aiTouchedAtRef.current[data.id];
-            next[data.id] = data;
+            next[data.id] = {
+              ...data,
+              garrisonPlayerCount: prev[data.id]?.garrisonPlayerCount || 0,
+              garrisonPlayerPower: prev[data.id]?.garrisonPlayerPower || 0,
+            };
           });
           return next;
         });
@@ -405,7 +478,7 @@ export default function App() {
       unsubCampaigns();
       unsubReports();
     };
-  }, [authReady]);
+  }, [authReady, authUser]);
 
   // Resource rates derived from controlled territories & buildings
   const rates = useMemo(
@@ -702,8 +775,12 @@ export default function App() {
           if (lostId) {
             showToast(`${t(currentLang, 'toastDefenseLost')}：${regionName}`, 'warn');
           } else {
+            const captor = result.reports.find((report) => report.territoryId === capturedId && report.captured);
+            const captorName = captor?.attackerName || '';
             showToast(
-              currentLang === 'zh-TW' ? `AI 指揮官佔領 ${regionName}` : `AI 指挥官占领 ${regionName}`,
+              currentLang === 'zh-TW'
+                ? `${captorName} 佔領 ${regionName}`
+                : `${captorName} 占领 ${regionName}`,
               'info'
             );
           }
@@ -794,6 +871,13 @@ export default function App() {
     setPlayer(nextPlayer);
     setNeedsSetup(false);
     setSelectedId(faction === 'TW' ? 'cn_fujian' : 'tw_kinmen');
+    if (!authUser) {
+      try {
+        localStorage.setItem(LOCAL_PROFILE_KEY, JSON.stringify(nextPlayer));
+      } catch {
+        // ignore quota errors
+      }
+    }
     if (authUser) {
       await syncPlayerToCloud(nextPlayer, true);
     }
@@ -812,6 +896,8 @@ export default function App() {
         showToast(t(lang, 'toastCannotAttackLocked'), 'warn');
       } else if (eligibility.reason === 'need_coastal_port') {
         showToast(t(lang, 'toastNeedCoastalPort'), 'warn');
+      } else if (eligibility.reason === 'need_sea_range') {
+        showToast(t(lang, 'toastNeedSeaRange'), 'warn');
       } else if (eligibility.reason === 'need_land_adjacency') {
         showToast(t(lang, 'toastNeedAdjacency'), 'warn');
       }
@@ -845,6 +931,8 @@ export default function App() {
           garrisonCount: 10,
           garrisonOwnerUid: player.uid,
           garrisonOwnerName: player.displayName,
+          garrisonPlayerCount: 0,
+          garrisonPlayerPower: 0,
         }
       : {
           ...target,
@@ -915,6 +1003,10 @@ export default function App() {
     }
     if (player.supply < 25) {
       showToast(t(lang, 'toastNotEnoughRes'), 'warn');
+      return;
+    }
+    if (target.controlHp >= target.maxHp) {
+      showToast(lang === 'zh-TW' ? '此區控制度已滿，無需再鞏固' : '此区控制度已满，无需再巩固', 'warn');
       return;
     }
 
@@ -1066,6 +1158,8 @@ export default function App() {
       garrisonPower: target.garrisonPower + addedPower,
       garrisonOwnerUid: player.uid,
       garrisonOwnerName: player.displayName,
+      garrisonPlayerCount: (target.garrisonPlayerCount || 0) + amount,
+      garrisonPlayerPower: (target.garrisonPlayerPower || 0) + addedPower,
     };
     const nextPlayer: PlayerProfile = {
       ...player,
@@ -1089,15 +1183,19 @@ export default function App() {
 
   const handleRecallGarrison = async (territoryId: string) => {
     const target = territories[territoryId];
-    if (!target || target.garrisonOwnerUid !== player.uid || target.garrisonCount <= 0) return;
+    const returned = target?.garrisonPlayerCount || 0;
+    const returnedPower = target?.garrisonPlayerPower || 0;
+    if (!target || target.garrisonOwnerUid !== player.uid || returned <= 0) return;
 
-    const returned = target.garrisonCount;
+    const nextCount = Math.max(0, target.garrisonCount - returned);
     const nextTerritory: TerritoryState = {
       ...target,
-      garrisonCount: 0,
-      garrisonPower: 0,
-      garrisonOwnerUid: '',
-      garrisonOwnerName: '',
+      garrisonCount: nextCount,
+      garrisonPower: Math.max(0, target.garrisonPower - returnedPower),
+      garrisonOwnerUid: nextCount > 0 ? target.garrisonOwnerUid : '',
+      garrisonOwnerName: nextCount > 0 ? target.garrisonOwnerName : '',
+      garrisonPlayerCount: 0,
+      garrisonPlayerPower: 0,
     };
     const nextPlayer: PlayerProfile = {
       ...player,
@@ -1212,6 +1310,10 @@ export default function App() {
   };
 
   const handleJoinAlliance = async (alliance: Alliance) => {
+    if (alliance.faction !== player.faction) {
+      showToast(lang === 'zh-TW' ? '只能加入同陣營聯盟' : '只能加入同阵营联盟', 'warn');
+      return;
+    }
     const nextPlayer: PlayerProfile = {
       ...player,
       allianceId: alliance.id,
@@ -1307,6 +1409,8 @@ export default function App() {
         showToast(t(lang, 'toastCannotAttackLocked'), 'warn');
       } else if (eligibility.reason === 'need_coastal_port') {
         showToast(t(lang, 'toastNeedCoastalPort'), 'warn');
+      } else if (eligibility.reason === 'need_sea_range') {
+        showToast(t(lang, 'toastNeedSeaRange'), 'warn');
       } else if (eligibility.reason === 'need_land_adjacency') {
         showToast(t(lang, 'toastNeedAdjacency'), 'warn');
       }
@@ -1378,6 +1482,14 @@ export default function App() {
   };
 
   const handlePledgeCampaign = async (camp: JointCampaign) => {
+    if (camp.launcherUid === player.uid || pledgedCampaignIds.includes(camp.id)) {
+      showToast(lang === 'zh-TW' ? '你已響應過這場集結' : '你已响应过这场集结', 'warn');
+      return;
+    }
+    if (camp.rallyEndsAt <= Date.now()) {
+      showToast(lang === 'zh-TW' ? '集結已結束，無法再響應' : '集结已结束，无法再响应', 'warn');
+      return;
+    }
     if (player.supply < 40) {
       showToast(t(lang, 'toastNotEnoughRes'), 'warn');
       return;
@@ -1391,6 +1503,7 @@ export default function App() {
         c.id === camp.id ? { ...c, rallyPower: nextPower, participantCount: nextCount } : c
       )
     );
+    setPledgedCampaignIds((prev) => (prev.includes(camp.id) ? prev : [...prev, camp.id]));
     const nextPlayer: PlayerProfile = { ...player, supply: player.supply - 40 };
     setPlayer(nextPlayer);
     tacticalAudio.playDefense();
@@ -1414,6 +1527,24 @@ export default function App() {
     const target = territories[camp.targetTerritoryId];
     const meta = TERRITORY_META_MAP[camp.targetTerritoryId];
     if (!target || !meta) return;
+    if (camp.status !== 'rallying') return;
+    if (camp.allianceId !== player.allianceId) {
+      showToast(lang === 'zh-TW' ? '只有所屬聯盟可以發動這場總攻' : '只有所属联盟可以发动这场总攻', 'warn');
+      return;
+    }
+    if (camp.rallyEndsAt > Date.now()) {
+      showToast(lang === 'zh-TW' ? '集結尚未結束，請等待倒數完成' : '集结尚未结束，请等待倒数完成', 'warn');
+      return;
+    }
+    if (target.faction === camp.faction) {
+      showToast(lang === 'zh-TW' ? '目標已由己方控制，取消總攻' : '目标已由己方控制，取消总攻', 'warn');
+      return;
+    }
+    const campEligibility = getAttackEligibility(camp.targetTerritoryId, camp.faction, territories);
+    if (!campEligibility.canAttack) {
+      showToast(t(lang, 'toastNeedSeaRange'), 'warn');
+      return;
+    }
 
     // Massive +45% Alliance Synergy Coordinated Strike
     const totalDamage = Math.round(camp.rallyPower * 1.45);
@@ -1433,6 +1564,8 @@ export default function App() {
           garrisonCount: 25,
           garrisonOwnerUid: player.uid,
           garrisonOwnerName: player.displayName,
+          garrisonPlayerCount: 0,
+          garrisonPlayerPower: 0,
         }
       : {
           ...target,
@@ -1509,17 +1642,11 @@ export default function App() {
 
   // ==================== SHOP / RECHARGE HANDLERS ====================
 
-  const handleClaimPack = async (pack: RechargePack) => {
-    const nextPlayer: PlayerProfile = {
-      ...player,
-      gems: player.gems + pack.gems,
-      speedups: player.speedups + pack.speedups,
-      gold: player.gold + pack.bonusGold,
-    };
-    setPlayer(nextPlayer);
-    tacticalAudio.playCapture();
-    showToast(t(lang, 'toastPackClaimed'), 'success');
-    await syncPlayerToCloud(nextPlayer);
+  const handleClaimPack = async (_pack: RechargePack) => {
+    showToast(
+      lang === 'zh-TW' ? '付費儲值尚未開放，無法領取禮包' : '付费充值尚未开放，无法领取礼包',
+      'warn'
+    );
   };
 
   const handleRecruitElite = async (unit: EliteUnitPack) => {
@@ -1573,6 +1700,18 @@ export default function App() {
 
   const selectedMeta = selectedId ? TERRITORY_META_MAP[selectedId] || null : null;
   const selectedState = selectedId ? territories[selectedId] || null : null;
+  const victoryFaction = useMemo(() => {
+    let tw = 0;
+    let cn = 0;
+    for (const meta of TERRITORIES) {
+      const faction = territories[meta.id]?.faction || meta.originalFaction;
+      if (faction === 'TW') tw += 1;
+      else cn += 1;
+    }
+    if (tw === TERRITORIES.length) return 'TW' as const;
+    if (cn === TERRITORIES.length) return 'CN' as const;
+    return null;
+  }, [territories]);
   const cdSec = Math.max(0, Math.ceil((player.attackCooldownUntil - nowMs) / 1000));
 
   const navItems: { id: ActiveTab; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
@@ -1796,6 +1935,7 @@ export default function App() {
               onPledgeCampaign={handlePledgeCampaign}
               onExecuteCampaign={handleExecuteCampaign}
               onLocateTerritory={handleLocateTerritory}
+              pledgedCampaignIds={pledgedCampaignIds}
             />
           </div>
         )}
@@ -1875,6 +2015,18 @@ export default function App() {
           );
         })}
       </nav>
+
+      {victoryFaction && !needsSetup && (
+        <div className="fixed top-16 left-1/2 -translate-x-1/2 z-40 px-4 py-2 rounded-lg border border-amber-400/50 bg-[#1A1408]/95 text-amber-100 text-sm font-semibold shadow-xl">
+          {victoryFaction === 'TW'
+            ? lang === 'zh-TW'
+              ? '台灣陣營已控制全部行政區'
+              : '台湾阵营已控制全部行政区'
+            : lang === 'zh-TW'
+              ? '中國陣營已控制全部行政區'
+              : '中国阵营已控制全部行政区'}
+        </div>
+      )}
 
       {/* Initial Faction Selection Modal */}
       {needsSetup && (

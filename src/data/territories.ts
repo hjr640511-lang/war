@@ -1272,15 +1272,21 @@ export function getAttackEligibility(
     };
   }
 
-  // Attacker must control at least one coastal / port territory to launch across the sea
+  // Attacker must control a coastal port close enough for a cross-strait assault.
+  // 5.6 degrees keeps the opening fight on the strait and nearby coasts
+  // (Fujian, Zhejiang, Guangdong, Hainan) and blocks distant ports such as Tianjin.
+  const SEA_ATTACK_RANGE_SQ = 5.6 * 5.6;
   let nearestPortId: string | undefined;
   let bestPortD = Infinity;
+  let nearestAnyPortD = Infinity;
   for (const m of TERRITORIES) {
     if (!isCoastalTerritory(m.id)) continue;
     const st = territories[m.id];
     if (!st || st.faction !== attackerFaction) continue;
     if (!isTerritoryUnlocked(m.id, territories)) continue;
     const d = distSq(m.center, targetMeta.center);
+    if (d < nearestAnyPortD) nearestAnyPortD = d;
+    if (d > SEA_ATTACK_RANGE_SQ) continue;
     if (d < bestPortD) {
       bestPortD = d;
       nearestPortId = m.id;
@@ -1288,6 +1294,13 @@ export function getAttackEligibility(
   }
 
   if (!nearestPortId) {
+    if (nearestAnyPortD < Infinity) {
+      return {
+        canAttack: false,
+        reason: 'need_sea_range',
+        requiredNeighborIds: neighbors,
+      };
+    }
     return {
       canAttack: false,
       reason: 'need_coastal_port',
@@ -1313,6 +1326,8 @@ export function createDefaultTerritoryState(meta: TerritoryMeta): TerritoryState
     garrisonCount: meta.tier === 'capital' ? 40 : meta.tier === 'hub' ? 25 : 15,
     garrisonOwnerUid: '',
     garrisonOwnerName: '',
+    garrisonPlayerCount: 0,
+    garrisonPlayerPower: 0,
     bFinanceLv: meta.tier === 'capital' ? 2 : 1,
     bFoundryLv: meta.tier === 'capital' ? 2 : 1,
     bDepotLv: 1,

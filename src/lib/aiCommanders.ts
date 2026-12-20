@@ -239,6 +239,8 @@ export function runAiWave(
           garrisonCount: 10,
           garrisonOwnerUid: actor.uid,
           garrisonOwnerName: actorName,
+          garrisonPlayerCount: 0,
+          garrisonPlayerPower: 0,
           updatedAt: now,
         }
       : {

@@ -445,13 +445,17 @@ export const TerritoryInspector: React.FC<TerritoryInspectorProps> = ({
                       <span>
                         {eligibility.reason === 'need_coastal_port'
                           ? t(lang, 'blockedNeedPortTitle')
-                          : t(lang, 'blockedNeedAdjacencyTitle')}
+                          : eligibility.reason === 'need_sea_range'
+                            ? t(lang, 'blockedNeedSeaRangeTitle')
+                            : t(lang, 'blockedNeedAdjacencyTitle')}
                       </span>
                     </div>
                     <p className="text-xs text-slate-400 leading-relaxed">
                       {eligibility.reason === 'need_coastal_port'
                         ? t(lang, 'blockedNeedPortDesc')
-                        : t(lang, 'blockedNeedAdjacencyDesc')}
+                        : eligibility.reason === 'need_sea_range'
+                          ? t(lang, 'blockedNeedSeaRangeDesc')
+                          : t(lang, 'blockedNeedAdjacencyDesc')}
                     </p>
                   </div>
 
@@ -704,7 +708,7 @@ export const TerritoryInspector: React.FC<TerritoryInspectorProps> = ({
                     {t(lang, 'deployGarrison')} (+40)
                   </button>
                 </div>
-                {state.garrisonCount > 0 && state.garrisonOwnerUid === player.uid && (
+                {(state.garrisonPlayerCount || 0) > 0 && state.garrisonOwnerUid === player.uid && (
                   <button
                     type="button"
                     onClick={() => onRecallGarrison(meta.id)}

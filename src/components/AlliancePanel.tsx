@@ -15,6 +15,7 @@ interface AlliancePanelProps {
   onPledgeCampaign: (campaign: JointCampaign) => void;
   onExecuteCampaign: (campaign: JointCampaign) => void;
   onLocateTerritory: (territoryId: string) => void;
+  pledgedCampaignIds: string[];
 }
 
 export const AlliancePanel: React.FC<AlliancePanelProps> = ({
@@ -29,6 +30,7 @@ export const AlliancePanel: React.FC<AlliancePanelProps> = ({
   onPledgeCampaign,
   onExecuteCampaign,
   onLocateTerritory,
+  pledgedCampaignIds,
 }) => {
   const [name, setName] = useState('');
   const [tag, setTag] = useState('');
@@ -168,6 +170,8 @@ export const AlliancePanel: React.FC<AlliancePanelProps> = ({
               {activeCampaigns.map((camp) => {
                 const remainSec = Math.max(0, Math.ceil((camp.rallyEndsAt - nowMs) / 1000));
                 const isSameAlliance = camp.allianceId === player.allianceId;
+                const alreadyPledged =
+                  camp.launcherUid === player.uid || pledgedCampaignIds.includes(camp.id);
                 const targetName = lang === 'zh-TW' ? camp.targetNameTw : camp.targetNameCn;
                 return (
                   <div
@@ -219,19 +223,37 @@ export const AlliancePanel: React.FC<AlliancePanelProps> = ({
                       <div className="flex flex-wrap items-center gap-2 pt-1">
                         <button
                           type="button"
+                          disabled={alreadyPledged}
                           onClick={() => onPledgeCampaign(camp)}
-                          className="px-3.5 py-2 text-xs font-semibold bg-blue-600 hover:bg-blue-500 text-white rounded-lg transition-colors inline-flex items-center gap-1.5 cursor-pointer"
+                          className={`px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors inline-flex items-center gap-1.5 ${
+                            alreadyPledged
+                              ? 'bg-slate-800 text-slate-500 cursor-not-allowed'
+                              : 'bg-blue-600 hover:bg-blue-500 text-white cursor-pointer'
+                          }`}
                         >
                           <Users className="w-3.5 h-3.5" />
-                          {t(lang, 'pledgeRally')}
+                          {alreadyPledged
+                            ? lang === 'zh-TW'
+                              ? '已響應集結'
+                              : '已响应集结'
+                            : t(lang, 'pledgeRally')}
                         </button>
                         <button
                           type="button"
+                          disabled={remainSec > 0}
                           onClick={() => onExecuteCampaign(camp)}
-                          className="px-3.5 py-2 text-xs font-semibold bg-amber-500 hover:bg-amber-400 text-slate-950 rounded-lg transition-colors inline-flex items-center gap-1.5 cursor-pointer"
+                          className={`px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors inline-flex items-center gap-1.5 ${
+                            remainSec > 0
+                              ? 'bg-slate-800 text-slate-500 cursor-not-allowed'
+                              : 'bg-amber-500 hover:bg-amber-400 text-slate-950 cursor-pointer'
+                          }`}
                         >
                           <Swords className="w-3.5 h-3.5" />
-                          {t(lang, 'executeStrike')}
+                          {remainSec > 0
+                            ? lang === 'zh-TW'
+                              ? `集結中 (${remainSec}s)`
+                              : `集结中 (${remainSec}s)`
+                            : t(lang, 'executeStrike')}
                         </button>
                       </div>
                     )}
