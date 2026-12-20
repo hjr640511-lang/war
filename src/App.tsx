@@ -53,6 +53,13 @@ import {
   TERRITORIES,
   TERRITORY_META_MAP,
 } from './data/territories';
+import {
+  aiDisplayName,
+  createAiCommanders,
+  isAiUid,
+  relabelAiCommanders,
+  runAiWave,
+} from './lib/aiCommanders';
 import { tacticalAudio } from './lib/audio';
 import {
   auth,
@@ -124,6 +131,14 @@ function makeId(prefix: string): string {
   return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 }
 
+function readTimeMs(value: TerritoryState['updatedAt'] | BattleReport['createdAt']): number {
+  if (typeof value === 'number') return value;
+  if (value && typeof value === 'object' && 'toMillis' in value && typeof value.toMillis === 'function') {
+    return value.toMillis();
+  }
+  return 0;
+}
+
 export default function App() {
   const [lang, setLang] = useState<Lang>(() => {
     const saved = typeof window !== 'undefined' ? localStorage.getItem(LOCAL_LANG_KEY) : null;
@@ -159,6 +174,7 @@ export default function App() {
     buildInitialTerritories
   );
   const [allPlayers, setAllPlayers] = useState<PlayerProfile[]>([]);
+  const [aiCommanders, setAiCommanders] = useState<PlayerProfile[]>(() => createAiCommanders(lang));
   const [alliances, setAlliances] = useState<Alliance[]>([]);
   const [campaigns, setCampaigns] = useState<JointCampaign[]>([]);
   const [reports, setReports] = useState<BattleReport[]>([]);
@@ -172,6 +188,17 @@ export default function App() {
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const completedBuildIdsRef = useRef<Set<string>>(new Set());
+  const territoriesRef = useRef(territories);
+  const aiCommandersRef = useRef(aiCommanders);
+  const playerRef = useRef(player);
+  const langRef = useRef(lang);
+  const needsSetupRef = useRef(needsSetup);
+  const aiTouchedAtRef = useRef<Record<string, number>>({});
+  territoriesRef.current = territories;
+  aiCommandersRef.current = aiCommanders;
+  playerRef.current = player;
+  langRef.current = lang;
+  needsSetupRef.current = needsSetup;
 
   const showToast = useCallback((text: string, tone: 'info' | 'success' | 'warn' = 'info') => {
     const id = Date.now();
@@ -185,6 +212,32 @@ export default function App() {
     setLang(nextLang);
     localStorage.setItem(LOCAL_LANG_KEY, nextLang);
     setPlayer((prev) => ({ ...prev, lang: nextLang }));
+    setAiCommanders((prev) => relabelAiCommanders(prev, nextLang));
+    setReports((prev) =>
+      prev.map((report) =>
+        isAiUid(report.attackerUid)
+          ? { ...report, attackerName: aiDisplayName(report.attackerUid, nextLang, report.attackerName) }
+          : report
+      )
+    );
+    setTerritories((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const id of Object.keys(next)) {
+        const state = next[id];
+        if (!isAiUid(state.ownerUid) && !isAiUid(state.garrisonOwnerUid)) continue;
+        const ownerName = isAiUid(state.ownerUid)
+          ? aiDisplayName(state.ownerUid, nextLang, state.ownerName)
+          : state.ownerName;
+        const garrisonOwnerName = isAiUid(state.garrisonOwnerUid)
+          ? aiDisplayName(state.garrisonOwnerUid, nextLang, state.garrisonOwnerName)
+          : state.garrisonOwnerName;
+        if (ownerName === state.ownerName && garrisonOwnerName === state.garrisonOwnerName) continue;
+        next[id] = { ...state, ownerName, garrisonOwnerName };
+        changed = true;
+      }
+      return changed ? next : prev;
+    });
   }, []);
 
   const toggleMute = () => {
@@ -252,9 +305,12 @@ export default function App() {
           const next = { ...prev };
           snap.forEach((docSnap) => {
             const data = docSnap.data() as TerritoryState;
-            if (TERRITORY_META_MAP[data.id]) {
-              next[data.id] = data;
-            }
+            if (!TERRITORY_META_MAP[data.id]) return;
+            const remoteAt = readTimeMs(data.updatedAt);
+            const localAt = aiTouchedAtRef.current[data.id] ?? 0;
+            if (localAt > remoteAt) return;
+            if (localAt > 0) delete aiTouchedAtRef.current[data.id];
+            next[data.id] = data;
           });
           return next;
         });
@@ -306,22 +362,13 @@ export default function App() {
       (snap) => {
         const list: BattleReport[] = [];
         snap.forEach((d) => list.push(d.data() as BattleReport));
-        list.sort((a, b) => {
-          const ta =
-            typeof a.createdAt === 'number'
-              ? a.createdAt
-              : a.createdAt && typeof a.createdAt === 'object' && 'toMillis' in a.createdAt
-                ? a.createdAt.toMillis()
-                : 0;
-          const tb =
-            typeof b.createdAt === 'number'
-              ? b.createdAt
-              : b.createdAt && typeof b.createdAt === 'object' && 'toMillis' in b.createdAt
-                ? b.createdAt.toMillis()
-                : 0;
-          return tb - ta;
+        setReports((prev) => {
+          const cloudIds = new Set(list.map((item) => item.id));
+          const localAi = prev.filter((item) => item.id.startsWith('ai_') && !cloudIds.has(item.id));
+          const merged = [...localAi, ...list];
+          merged.sort((a, b) => readTimeMs(b.createdAt) - readTimeMs(a.createdAt));
+          return merged.slice(0, 40);
         });
-        setReports(list);
       },
       (err) => {
         console.warn('Reports listener warning:', err.message);
@@ -583,6 +630,65 @@ export default function App() {
     [lang, showToast, triggerStrikeFx]
   );
 
+  // Both factions field AI commanders that attack, capture, and shore up damaged regions.
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      if (needsSetupRef.current) return;
+      const now = Date.now();
+      const currentLang = langRef.current;
+      const result = runAiWave(
+        aiCommandersRef.current,
+        territoriesRef.current,
+        currentLang,
+        playerRef.current.uid,
+        now,
+        () => makeId('ai')
+      );
+      if (result.touchedIds.length === 0) return;
+
+      const previousTerritories = territoriesRef.current;
+      aiCommandersRef.current = result.commanders;
+      territoriesRef.current = result.territories;
+      for (const id of result.touchedIds) aiTouchedAtRef.current[id] = now;
+
+      setAiCommanders(result.commanders);
+      setTerritories(result.territories);
+      if (result.reports.length > 0) {
+        setReports((prev) => [...result.reports, ...prev].slice(0, 40));
+      }
+      for (const strike of result.strikes) {
+        triggerStrikeFx(
+          strike.territoryId,
+          strike.faction,
+          strike.damage,
+          strike.captured,
+          false,
+          false,
+          strike.launchFromId
+        );
+      }
+      if (result.capturedIds.length > 0) {
+        tacticalAudio.playCapture();
+        announceNewlyUnlocked(previousTerritories, result.territories);
+        const lostId = result.lostPlayerTerritoryIds[0];
+        const capturedId = lostId ?? result.capturedIds[0];
+        const meta = TERRITORY_META_MAP[capturedId];
+        if (meta) {
+          const regionName = currentLang === 'zh-TW' ? meta.nameTw : meta.nameCn;
+          if (lostId) {
+            showToast(`${t(currentLang, 'toastDefenseLost')}：${regionName}`, 'warn');
+          } else {
+            showToast(
+              currentLang === 'zh-TW' ? `AI 指揮官佔領 ${regionName}` : `AI 指挥官占领 ${regionName}`,
+              'info'
+            );
+          }
+        }
+      }
+    }, 6500);
+    return () => window.clearInterval(timer);
+  }, [announceNewlyUnlocked, showToast, triggerStrikeFx]);
+
   // Auto-finalize completed buildings when timer finishes
   useEffect(() => {
     for (const id of Object.keys(territories)) {
@@ -792,73 +898,6 @@ export default function App() {
     await Promise.all([
       syncTerritoryToCloud(nextTerritory, 'combat'),
       syncPlayerToCloud(nextPlayer),
-    ]);
-  };
-
-  // Simulate Enemy Counterattack against a friendly territory to test Garrison Defense!
-  const handleSimulateCounterAttack = async (territoryId: string) => {
-    const meta = TERRITORY_META_MAP[territoryId];
-    const target = territories[territoryId];
-    if (!meta || !target || target.faction !== player.faction) return;
-
-    const enemyFaction: Faction = player.faction === 'TW' ? 'CN' : 'TW';
-    const rawEnemyPower = 115 + Math.floor(Math.random() * 55);
-    const garrisonMitigation = Math.min(
-      0.75,
-      (target.garrisonPower + player.missiles * 45) / (rawEnemyPower * 2.2)
-    );
-    const finalDamage = Math.max(12, Math.round(rawEnemyPower * (1 - garrisonMitigation)));
-    const remainingHp = Math.max(0, target.controlHp - finalDamage);
-    const lostTerritory = remainingHp <= 0;
-
-    const nextTerritory: TerritoryState = lostTerritory
-      ? {
-          ...target,
-          faction: enemyFaction,
-          ownerUid: '',
-          ownerName: enemyFaction === 'TW' ? '台灣突擊隊' : '海峽先遣隊',
-          allianceId: '',
-          allianceTag: '',
-          controlHp: Math.round(target.maxHp * 0.55),
-          garrisonPower: 30,
-          garrisonCount: 10,
-          garrisonOwnerUid: '',
-          garrisonOwnerName: '',
-        }
-      : {
-          ...target,
-          controlHp: remainingHp,
-          garrisonPower: Math.max(0, target.garrisonPower - Math.round(finalDamage * 0.15)),
-          garrisonCount: Math.max(0, target.garrisonCount - Math.max(1, Math.floor(finalDamage / 25))),
-        };
-
-    setTerritories((prev) => ({ ...prev, [territoryId]: nextTerritory }));
-    triggerStrikeFx(territoryId, enemyFaction, finalDamage, lostTerritory, false);
-
-    if (lostTerritory) {
-      tacticalAudio.playAttack();
-      showToast(`${t(lang, 'toastDefenseLost')}：${lang === 'zh-TW' ? meta.nameTw : meta.nameCn}`, 'warn');
-    } else {
-      tacticalAudio.playDefense();
-      showToast(`${t(lang, 'toastDefenseRepel')} (-${finalDamage} HP)`, 'success');
-    }
-
-    await Promise.all([
-      syncTerritoryToCloud(nextTerritory, 'combat'),
-      pushBattleReport({
-        type: 'defense',
-        territoryId,
-        territoryNameTw: meta.nameTw,
-        territoryNameCn: meta.nameCn,
-        attackerUid: player.uid,
-        attackerName: player.displayName,
-        attackerFaction: player.faction,
-        allianceTag: player.allianceTag,
-        defenderFaction: enemyFaction,
-        damage: finalDamage,
-        remainingHp: nextTerritory.controlHp,
-        captured: lostTerritory,
-      }),
     ]);
   };
 
@@ -1660,7 +1699,6 @@ export default function App() {
                 onSelectTerritory={handleLocateTerritory}
                 onAttack={handleAttackTerritory}
                 onReinforce={handleReinforceTerritory}
-                onSimulateCounterAttack={handleSimulateCounterAttack}
                 onLaunchCampaign={handleLaunchCampaign}
                 onUpgradeBuilding={handleUpgradeBuilding}
                 onSpeedUpBuilding={handleSpeedUpBuilding}
@@ -1686,7 +1724,6 @@ export default function App() {
                   onSelectTerritory={handleLocateTerritory}
                   onAttack={handleAttackTerritory}
                   onReinforce={handleReinforceTerritory}
-                  onSimulateCounterAttack={handleSimulateCounterAttack}
                   onLaunchCampaign={handleLaunchCampaign}
                   onUpgradeBuilding={handleUpgradeBuilding}
                   onSpeedUpBuilding={handleSpeedUpBuilding}
@@ -1732,7 +1769,7 @@ export default function App() {
           <div className="h-full overflow-y-auto pb-16 md:pb-6">
             <LeaderboardPanel
               lang={lang}
-              players={allPlayers}
+              players={[...allPlayers, ...aiCommanders]}
               currentPlayer={player}
               alliances={alliances}
               territories={territories}

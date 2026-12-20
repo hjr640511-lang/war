@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { Award, Shield, Trophy } from 'lucide-react';
 import { t } from '../data/i18n';
 import { isTerritoryUnlocked, TERRITORIES } from '../data/territories';
+import { aiDisplayName, isAiUid } from '../lib/aiCommanders';
 import type { Alliance, Lang, PlayerProfile, TerritoryState } from '../types/game';
 
 interface LeaderboardPanelProps {
@@ -74,6 +75,8 @@ export const LeaderboardPanel: React.FC<LeaderboardPanelProps> = ({
             {lang === 'zh-TW'
               ? '依據指揮官兵力規模、特殊部隊、攻城佔領紀錄與聯盟總戰力即時排名。'
               : '依据指挥官兵力规模、特殊部队、攻城占领记录与联盟总战力实时排名。'}
+            {' '}
+            {t(lang, 'leaderboardAiHint')}
           </p>
         </div>
 
@@ -116,6 +119,8 @@ export const LeaderboardPanel: React.FC<LeaderboardPanelProps> = ({
             <tbody className="divide-y divide-slate-800/80 text-sm">
               {sortedPlayers.map((p, idx) => {
                 const isMe = p.uid === currentPlayer.uid;
+                const isAi = isAiUid(p.uid);
+                const displayName = isAi ? aiDisplayName(p.uid, lang, p.displayName) : p.displayName;
                 return (
                   <tr
                     key={p.uid}
@@ -134,7 +139,12 @@ export const LeaderboardPanel: React.FC<LeaderboardPanelProps> = ({
                       {p.allianceTag && (
                         <span className="text-amber-400 mr-1.5">[{p.allianceTag}]</span>
                       )}
-                      {p.displayName}
+                      {displayName}
+                      {isAi && (
+                        <span className="ml-2 text-[10px] font-semibold tracking-wide text-sky-300 border border-sky-500/40 rounded px-1 py-0.5">
+                          {t(lang, 'aiBadge')}
+                        </span>
+                      )}
                       {isMe && (
                         <span className="ml-2 text-xs text-amber-300 font-normal">
                           ({lang === 'zh-TW' ? '你' : '你'})

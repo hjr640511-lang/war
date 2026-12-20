@@ -9,7 +9,6 @@ import {
   Flame,
   Lock,
   Shield,
-  ShieldAlert,
   Swords,
   Users,
   X,
@@ -48,7 +47,6 @@ interface TerritoryInspectorProps {
   onSelectTerritory: (territoryId: string) => void;
   onAttack: (territoryId: string) => void;
   onReinforce: (territoryId: string) => void;
-  onSimulateCounterAttack: (territoryId: string) => void;
   onLaunchCampaign: (territoryId: string) => void;
   onUpgradeBuilding: (territoryId: string, key: BuildingKey) => void;
   onSpeedUpBuilding: (territoryId: string, method: 'card' | 'gems') => void;
@@ -70,7 +68,6 @@ export const TerritoryInspector: React.FC<TerritoryInspectorProps> = ({
   onSelectTerritory,
   onAttack,
   onReinforce,
-  onSimulateCounterAttack,
   onLaunchCampaign,
   onUpgradeBuilding,
   onSpeedUpBuilding,
@@ -532,15 +529,6 @@ export const TerritoryInspector: React.FC<TerritoryInspectorProps> = ({
                       ? `${t(lang, 'attackCooldown')} (${cdSec}s)`
                       : t(lang, 'reinforceRegion')}
                   </span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => onSimulateCounterAttack(meta.id)}
-                  className="w-full py-2.5 px-4 rounded-lg text-xs font-medium bg-[#1B1822] hover:bg-[#281E2B] text-rose-300 border border-rose-500/30 flex items-center justify-center gap-2 transition-colors cursor-pointer"
-                >
-                  <ShieldAlert className="w-4 h-4" />
-                  <span>{t(lang, 'enemyCounterAttackBtn')}</span>
                 </button>
               </div>
             )}
