@@ -368,19 +368,28 @@ export const TerritoryInspector: React.FC<TerritoryInspectorProps> = ({
                 </div>
               </div>
               <div className="p-3 rounded-lg bg-[#0D1624] border border-slate-800/80">
-                <div className="text-xs text-slate-400">{t(lang, 'attackPowerEst')}</div>
-                <div className="mt-1 text-lg font-bold font-mono-num text-amber-400">
-                  {damage}
-                </div>
-                <div className="text-[11px] text-slate-500">
-                  {homelandBonus ? (
-                    <span className="text-emerald-400">{t(lang, 'homelandBonus')}</span>
-                  ) : (
-                    <span>
-                      {t(lang, 'costSupply')}: <span className="font-mono-num">{supplyCost}</span>
-                    </span>
-                  )}
-                </div>
+                {isFriendly ? (
+                  <p className="text-[11px] leading-relaxed text-slate-400">
+                    {t(lang, 'attackPowerFriendly')}
+                  </p>
+                ) : (
+                  <>
+                    <div className="text-xs text-slate-400">{t(lang, 'attackPowerEst')}</div>
+                    <div className="mt-1 text-lg font-bold font-mono-num text-amber-400">
+                      {damage}
+                      <span className="ml-1 text-xs font-normal text-slate-400">控制度</span>
+                    </div>
+                    <div className="text-[11px] text-slate-500">
+                      {homelandBonus ? (
+                        <span className="text-emerald-400">{t(lang, 'homelandBonus')}</span>
+                      ) : (
+                        <span>
+                          {t(lang, 'costSupply')}: <span className="font-mono-num">{supplyCost}</span>
+                        </span>
+                      )}
+                    </div>
+                  </>
+                )}
               </div>
             </div>
 
