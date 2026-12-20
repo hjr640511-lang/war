@@ -30,6 +30,7 @@ import {
 } from 'lucide-react';
 import { AlliancePanel } from './components/AlliancePanel';
 import { FactionSetupModal } from './components/FactionSetupModal';
+import { SyncGateModal } from './components/SyncGateModal';
 import { LeaderboardPanel } from './components/LeaderboardPanel';
 import { ReportsPanel } from './components/ReportsPanel';
 import { ShopPanel } from './components/ShopPanel';
@@ -188,7 +189,7 @@ export default function App() {
   // Auth state
   const [authUser, setAuthUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
-  const [needsSetup, setNeedsSetup] = useState(() => !readSavedGuestProfile());
+  const [needsSetup, setNeedsSetup] = useState(false);
 
   // Core game entities
   const [player, setPlayer] = useState<PlayerProfile>(() => {
@@ -245,6 +246,7 @@ export default function App() {
   const playerRef = useRef(player);
   const langRef = useRef(lang);
   const needsSetupRef = useRef(needsSetup);
+  const authUserRef = useRef(authUser);
   const aiTouchedAtRef = useRef<Record<string, number>>({});
   const resourceTickRef = useRef(false);
   territoriesRef.current = territories;
@@ -256,6 +258,7 @@ export default function App() {
   playerRef.current = player;
   langRef.current = lang;
   needsSetupRef.current = needsSetup;
+  authUserRef.current = authUser;
 
   const showToast = useCallback((text: string, tone: 'info' | 'success' | 'warn' = 'info') => {
     const id = Date.now();
@@ -304,15 +307,10 @@ export default function App() {
     });
   };
 
-  // Show setup screen if first visit as guest
+  // Signed-out visitors must sync before they can enter the battlefield.
   useEffect(() => {
-    if (
-      authReady &&
-      !authUser &&
-      !readSavedGuestProfile() &&
-      playerRef.current.uid === 'guest_commander'
-    ) {
-      setNeedsSetup(true);
+    if (authReady && !authUser) {
+      setNeedsSetup(false);
     }
   }, [authReady, authUser]);
 
@@ -730,7 +728,7 @@ export default function App() {
   // Both factions field AI commanders that attack, capture, and shore up damaged regions.
   useEffect(() => {
     const timer = window.setInterval(() => {
-      if (needsSetupRef.current) return;
+      if (needsSetupRef.current || !authUserRef.current) return;
       const now = Date.now();
       const currentLang = langRef.current;
       const result = runAiWave(
@@ -859,28 +857,22 @@ export default function App() {
   const handleSignOut = async () => {
     try {
       await signOut(auth);
-      showToast(lang === 'zh-TW' ? '已切換回單機演訓模式' : '已切换回单机演训模式', 'info');
+      showToast(lang === 'zh-TW' ? '已登出，請重新同步後再進入戰場' : '已退出，请重新同步后再进入战场', 'info');
     } catch (err) {
       console.error('Sign out failed:', err);
     }
   };
 
   const handleCompleteSetup = async (faction: Faction, displayName: string) => {
-    const uid = authUser ? authUser.uid : `guest_${Date.now().toString(36)}`;
-    const nextPlayer = makeDefaultPlayer(uid, displayName, faction, lang);
+    if (!authUser) {
+      showToast(lang === 'zh-TW' ? '請先登入同步，再選擇陣營' : '请先登录同步，再选择阵营', 'warn');
+      return;
+    }
+    const nextPlayer = makeDefaultPlayer(authUser.uid, displayName, faction, lang);
     setPlayer(nextPlayer);
     setNeedsSetup(false);
     setSelectedId(faction === 'TW' ? 'cn_fujian' : 'tw_kinmen');
-    if (!authUser) {
-      try {
-        localStorage.setItem(LOCAL_PROFILE_KEY, JSON.stringify(nextPlayer));
-      } catch {
-        // ignore quota errors
-      }
-    }
-    if (authUser) {
-      await syncPlayerToCloud(nextPlayer, true);
-    }
+    await syncPlayerToCloud(nextPlayer, true);
   };
 
   // ==================== COMBAT & GARRISON HANDLERS ====================
@@ -2016,7 +2008,7 @@ export default function App() {
         })}
       </nav>
 
-      {victoryFaction && !needsSetup && (
+      {victoryFaction && authUser && !needsSetup && (
         <div className="fixed top-16 left-1/2 -translate-x-1/2 z-40 px-4 py-2 rounded-lg border border-amber-400/50 bg-[#1A1408]/95 text-amber-100 text-sm font-semibold shadow-xl">
           {victoryFaction === 'TW'
             ? lang === 'zh-TW'
@@ -2028,13 +2020,22 @@ export default function App() {
         </div>
       )}
 
+      {(!authReady || !authUser) && (
+        <SyncGateModal
+          lang={lang}
+          checking={!authReady}
+          onChangeLang={handleChangeLang}
+          onSignInGoogle={handleSignIn}
+        />
+      )}
+
       {/* Initial Faction Selection Modal */}
-      {needsSetup && (
+      {authUser && needsSetup && (
         <FactionSetupModal
           lang={lang}
           onChangeLang={handleChangeLang}
-          defaultName={authUser?.displayName?.slice(0, 16) || ''}
-          isSignedIn={!!authUser}
+          defaultName={authUser.displayName?.slice(0, 16) || ''}
+          isSignedIn
           onSignInGoogle={handleSignIn}
           onComplete={handleCompleteSetup}
         />
