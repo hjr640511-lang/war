@@ -17,6 +17,7 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import {
+  BookOpen,
   Clock,
   FastForward,
   Flame,
@@ -33,6 +34,7 @@ import {
 } from 'lucide-react';
 import { AlliancePanel } from './components/AlliancePanel';
 import { ChatPanel } from './components/ChatPanel';
+import { GuidePanel } from './components/GuidePanel';
 import { PlaguePanel } from './components/PlaguePanel';
 import { FactionSetupModal } from './components/FactionSetupModal';
 import { SyncGateModal } from './components/SyncGateModal';
@@ -318,6 +320,7 @@ export default function App() {
     return saved === 'zh-CN' ? 'zh-CN' : 'zh-TW';
   });
   const [activeTab, setActiveTab] = useState<ActiveTab>('map');
+  const [guideOpen, setGuideOpen] = useState(false);
   const [plagueOpen, setPlagueOpen] = useState(false);
   const [plagueHits, setPlagueHits] = useState(0);
   const [plagueReward, setPlagueReward] = useState('');
@@ -2739,10 +2742,24 @@ export default function App() {
               </button>
             );
           })}
+          <button
+            type="button"
+            onClick={() => setGuideOpen(true)}
+            className="py-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer border-b-2 text-slate-400 border-transparent hover:text-white"
+          >
+            {t(lang, 'navGuide')}
+          </button>
         </nav>
 
         {/* Zone 3: 1 Primary Action Button */}
-        <div className="flex items-center shrink-0">
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => setGuideOpen(true)}
+            className="md:hidden px-2.5 py-1.5 text-xs font-semibold text-slate-100 bg-slate-800 hover:bg-slate-700 rounded-lg whitespace-nowrap cursor-pointer"
+          >
+            {t(lang, 'navGuide')}
+          </button>
           {authUser ? (
             <button
               type="button"
@@ -2798,6 +2815,14 @@ export default function App() {
           >
             <MessageSquare className="w-3.5 h-3.5" />
             {t(lang, 'navChat')}
+          </button>
+          <button
+            type="button"
+            onClick={() => setGuideOpen(true)}
+            className="px-2.5 py-1 rounded-md bg-slate-800 text-slate-100 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+          >
+            <BookOpen className="w-3.5 h-3.5" />
+            {t(lang, 'navGuide')}
           </button>
           <span className="text-amber-300">
             {t(lang, 'gold')} <strong>{Math.floor(player.gold).toLocaleString()}</strong>
@@ -3079,8 +3104,11 @@ export default function App() {
           notice={sessionNotice || undefined}
           onChangeLang={handleChangeLang}
           onSignInGoogle={handleSignIn}
+          onOpenGuide={() => setGuideOpen(true)}
         />
       )}
+
+      {guideOpen && <GuidePanel lang={lang} onClose={() => setGuideOpen(false)} />}
 
       {/* Initial Faction Selection Modal */}
       {authUser && needsSetup && !sessionChecking && (
