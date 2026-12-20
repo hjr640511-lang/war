@@ -50,7 +50,6 @@ interface TerritoryInspectorProps {
   onLaunchCampaign: (territoryId: string) => void;
   onUpgradeBuilding: (territoryId: string, key: BuildingKey) => void;
   onSpeedUpBuilding: (territoryId: string, method: 'card' | 'gems') => void;
-  onResetCooldown: () => void;
   onDeployGarrison: (territoryId: string, amount: number) => void;
   onRecallGarrison: (territoryId: string) => void;
   onRecruitTroops: (kind: 'infantry' | 'armored') => void;
@@ -71,7 +70,6 @@ export const TerritoryInspector: React.FC<TerritoryInspectorProps> = ({
   onLaunchCampaign,
   onUpgradeBuilding,
   onSpeedUpBuilding,
-  onResetCooldown,
   onDeployGarrison,
   onRecallGarrison,
   onRecruitTroops,
@@ -347,30 +345,18 @@ export const TerritoryInspector: React.FC<TerritoryInspectorProps> = ({
             </div>
 
             {/* Personal Cooldown Status */}
-            <div className="p-3 rounded-lg bg-[#0D1624] border border-slate-800/80 flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-xs">
-                <Clock className={`w-4 h-4 ${cdSec > 0 ? 'text-amber-400' : 'text-emerald-400'}`} />
-                <div>
-                  <div className="text-slate-300 font-medium">
-                    {cdSec > 0 ? t(lang, 'attackCooldown') : t(lang, 'attackReady')}
-                  </div>
-                  {cdSec > 0 && (
-                    <div className="text-amber-400 font-mono-num font-semibold">
-                      {cdSec}s
-                    </div>
-                  )}
+            <div className="p-3 rounded-lg bg-[#0D1624] border border-slate-800/80 flex items-center gap-2">
+              <Clock className={`w-4 h-4 ${cdSec > 0 ? 'text-amber-400' : 'text-emerald-400'}`} />
+              <div className="text-xs">
+                <div className="text-slate-300 font-medium">
+                  {cdSec > 0 ? t(lang, 'attackCooldown') : t(lang, 'attackReady')}
                 </div>
+                {cdSec > 0 && (
+                  <div className="text-amber-400 font-mono-num font-semibold">
+                    {cdSec}s
+                  </div>
+                )}
               </div>
-              {cdSec > 0 && (
-                <button
-                  type="button"
-                  onClick={onResetCooldown}
-                  className="px-2.5 py-1.5 text-xs font-medium bg-amber-500/15 text-amber-300 border border-amber-500/40 rounded-md hover:bg-amber-500/25 transition-colors whitespace-nowrap cursor-pointer inline-flex items-center gap-1"
-                >
-                  <Zap className="w-3.5 h-3.5" />
-                  {t(lang, 'resetCdWithGems')} (15)
-                </button>
-              )}
             </div>
 
             {/* Primary Action Buttons */}

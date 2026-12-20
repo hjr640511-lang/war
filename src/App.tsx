@@ -1089,22 +1089,6 @@ export default function App() {
     ]);
   };
 
-  const handleResetCooldown = async () => {
-    if (player.gems < 15) {
-      showToast(t(lang, 'toastNotEnoughRes'), 'warn');
-      return;
-    }
-    const nextPlayer: PlayerProfile = {
-      ...player,
-      gems: player.gems - 15,
-      attackCooldownUntil: 0,
-    };
-    setPlayer(nextPlayer);
-    tacticalAudio.playBuild();
-    showToast(lang === 'zh-TW' ? '個人冷卻已歸零，可立即出擊！' : '个人冷却已归零，可立即出击！', 'success');
-    await syncPlayerToCloud(nextPlayer);
-  };
-
   // ==================== BUILDINGS & SPEED-UP HANDLERS ====================
 
   const handleUpgradeBuilding = async (territoryId: string, key: BuildingKey) => {
@@ -1938,7 +1922,6 @@ export default function App() {
                 onLaunchCampaign={handleLaunchCampaign}
                 onUpgradeBuilding={handleUpgradeBuilding}
                 onSpeedUpBuilding={handleSpeedUpBuilding}
-                onResetCooldown={handleResetCooldown}
                 onDeployGarrison={handleDeployGarrison}
                 onRecallGarrison={handleRecallGarrison}
                 onRecruitTroops={handleRecruitTroops}
@@ -1963,7 +1946,6 @@ export default function App() {
                   onLaunchCampaign={handleLaunchCampaign}
                   onUpgradeBuilding={handleUpgradeBuilding}
                   onSpeedUpBuilding={handleSpeedUpBuilding}
-                  onResetCooldown={handleResetCooldown}
                   onDeployGarrison={handleDeployGarrison}
                   onRecallGarrison={handleRecallGarrison}
                   onRecruitTroops={handleRecruitTroops}
