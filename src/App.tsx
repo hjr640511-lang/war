@@ -318,6 +318,11 @@ function readTimeMs(
   return 0;
 }
 
+function reportTimeMs(report: BattleReport): number {
+  const stamped = readTimeMs(report.createdAt);
+  return stamped > 0 ? stamped : Date.now();
+}
+
 export default function App() {
   const [lang, setLang] = useState<Lang>(() => {
     const saved = typeof window !== 'undefined' ? localStorage.getItem(LOCAL_LANG_KEY) : null;
@@ -419,6 +424,7 @@ export default function App() {
   const aiCloudEnabledRef = useRef(true);
   const aiSyncWarnedRef = useRef(false);
   const aiCommandersTouchedAtRef = useRef(0);
+  const pendingAiReportsRef = useRef<BattleReport[]>([]);
   allPlayersRef.current = allPlayers;
   territoriesRef.current = territories;
   aiCommandersRef.current = aiCommanders;
@@ -444,13 +450,12 @@ export default function App() {
     localStorage.setItem(LOCAL_LANG_KEY, nextLang);
     setPlayer((prev) => ({ ...prev, lang: nextLang }));
     setAiCommanders((prev) => relabelAiCommanders(prev, nextLang));
-    setReports((prev) =>
-      prev.map((report) =>
-        isAiUid(report.attackerUid)
-          ? { ...report, attackerName: aiDisplayName(report.attackerUid, nextLang, report.attackerName) }
-          : report
-      )
-    );
+    const relabelReport = (report: BattleReport) =>
+      isAiUid(report.attackerUid)
+        ? { ...report, attackerName: aiDisplayName(report.attackerUid, nextLang, report.attackerName) }
+        : report;
+    pendingAiReportsRef.current = pendingAiReportsRef.current.map(relabelReport);
+    setReports((prev) => prev.map(relabelReport));
     setTerritories((prev) => {
       let changed = false;
       const next = { ...prev };
@@ -779,10 +784,21 @@ export default function App() {
       const list: BattleReport[] = [];
       snap.forEach((d) => list.push(d.data() as BattleReport));
       setReports((prev) => {
-        const cloudIds = new Set(list.map((item) => item.id));
-        const localAi = prev.filter((item) => item.id.startsWith('ai_') && !cloudIds.has(item.id));
-        const merged = [...localAi, ...list];
-        merged.sort((a, b) => readTimeMs(b.createdAt) - readTimeMs(a.createdAt));
+        const cloudIds = new Set(list.map((item) => item.id).filter(Boolean));
+        const pending: BattleReport[] = [];
+        const pendingIds = new Set<string>();
+        for (const item of [...pendingAiReportsRef.current, ...prev]) {
+          if (!item?.id || cloudIds.has(item.id) || pendingIds.has(item.id)) continue;
+          const aiReport = item.id.startsWith('ai_') || isAiUid(item.attackerUid || '');
+          if (!aiReport && !item.id.startsWith('rep_')) continue;
+          pendingIds.add(item.id);
+          pending.push(item);
+        }
+        pendingAiReportsRef.current = pending.filter(
+          (item) => item.id.startsWith('ai_') || isAiUid(item.attackerUid || '')
+        );
+        const merged = [...pending, ...list];
+        merged.sort((a, b) => reportTimeMs(b) - reportTimeMs(a));
         return merged.slice(0, 40);
       });
     };
@@ -1528,6 +1544,30 @@ export default function App() {
             });
           } catch (err) {
             console.warn('Shared AI report sync failed:', report.id, err);
+            const syncUid = authUserRef.current?.uid;
+            if (!syncUid) return;
+            try {
+              // Live rules may still require the signed-in uid on battle reports.
+              await setDoc(doc(db, 'battle_reports', report.id), {
+                id: report.id,
+                type: report.type,
+                territoryId: report.territoryId,
+                territoryNameTw: report.territoryNameTw,
+                territoryNameCn: report.territoryNameCn,
+                attackerUid: syncUid,
+                attackerName: report.attackerName,
+                attackerFaction: report.attackerFaction,
+                allianceTag: report.allianceTag,
+                defenderFaction: report.defenderFaction,
+                damage: report.damage,
+                remainingHp: report.remainingHp,
+                captured: report.captured,
+                visibility: 'public',
+                createdAt: serverTimestamp(),
+              });
+            } catch (retryErr) {
+              console.warn('Shared AI report fallback sync failed:', report.id, retryErr);
+            }
           }
         })
       );
@@ -1632,7 +1672,16 @@ export default function App() {
         setAiCommanders(result.commanders);
         setTerritories(result.territories);
         if (result.reports.length > 0) {
-          setReports((prev) => [...result.reports, ...prev].slice(0, 40));
+          const known = new Set(pendingAiReportsRef.current.map((item) => item.id));
+          pendingAiReportsRef.current = [
+            ...result.reports.filter((item) => !known.has(item.id)),
+            ...pendingAiReportsRef.current,
+          ].slice(0, 40);
+          setReports((prev) => {
+            const merged = [...result.reports, ...prev];
+            merged.sort((a, b) => reportTimeMs(b) - reportTimeMs(a));
+            return merged.slice(0, 40);
+          });
         }
         for (const strike of result.strikes) {
           triggerStrikeFx(
