@@ -202,12 +202,9 @@ export function computeAttackDamage(
 
   const homelandBonus = target.originalFaction === player.faction && target.faction !== player.faction;
   const homelandMult = homelandBonus ? 1.25 : 1.0;
+  const kept = garrisonDamageKept(target, player.specOps);
 
-  // Garrison & fortress mitigate part of incoming damage (specOps bypasses 25% mitigation)
-  const rawDefenseRatio = Math.min(0.48, target.bFortressLv * 0.06 + target.garrisonPower / 1800);
-  const effectiveDefenseRatio = player.specOps > 0 ? rawDefenseRatio * 0.75 : rawDefenseRatio;
-
-  const finalDamage = Math.max(25, Math.round(baseStrike * homelandMult * (1 - effectiveDefenseRatio)));
+  const finalDamage = Math.max(12, Math.round(baseStrike * homelandMult * kept));
   return {
     damage: finalDamage,
     homelandBonus,
@@ -215,16 +212,27 @@ export function computeAttackDamage(
   };
 }
 
+export function garrisonDamageKept(target: TerritoryState, specOps: number): number {
+  const defense = Math.max(0, target.garrisonPower) + Math.max(0, target.bFortressLv) * 150;
+  const effective = specOps > 0 ? defense * 0.75 : defense;
+  return 700 / (700 + effective);
+}
+
+export function garrisonDamageReduction(target: TerritoryState, specOps: number): number {
+  return Math.round((1 - garrisonDamageKept(target, specOps)) * 100);
+}
+
 export function computeClickDamage(
   player: PlayerProfile,
   target: TerritoryState,
   foundryBonus: number
-): { damage: number; homelandBonus: boolean; supplyCost: number } {
+): { damage: number; homelandBonus: boolean; supplyCost: number; defenseReduction: number } {
   const strike = computeAttackDamage(player, target, foundryBonus);
   return {
-    damage: Math.max(4, Math.round(strike.damage / 10)),
+    damage: Math.max(2, Math.round(strike.damage / 10)),
     homelandBonus: strike.homelandBonus,
     supplyCost: ATTACK_CLICK_SUPPLY_COST,
+    defenseReduction: garrisonDamageReduction(target, player.specOps),
   };
 }
 

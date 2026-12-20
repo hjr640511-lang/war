@@ -275,7 +275,7 @@ export function runAiWave(
       attacked = true;
 
       const { damage: baseDamage } = computeClickDamage(acting, target, 0);
-      const damage = Math.max(4, Math.round(baseDamage * (0.9 + Math.random() * 0.18)));
+      const damage = Math.max(2, Math.round(baseDamage * (0.9 + Math.random() * 0.18)));
       const nextHp = Math.max(0, target.controlHp - damage);
       const captured = nextHp <= 0;
       const nextCount = captured ? 10 : Math.max(0, target.garrisonCount - Math.ceil(damage / 50));

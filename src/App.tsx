@@ -50,6 +50,7 @@ import {
   BUILDINGS,
   applyAttackChargeRegen,
   computeClickDamage,
+  garrisonDamageKept,
   computePlayerCombatPower,
   computePlayerRates,
   readAttackCharges,
@@ -2867,7 +2868,7 @@ export default function App() {
     }
 
     // Massive +45% Alliance Synergy Coordinated Strike
-    const totalDamage = Math.round(camp.rallyPower * 1.45);
+    const totalDamage = Math.max(2, Math.round(camp.rallyPower * 1.45 * garrisonDamageKept(target, player.specOps)));
     const nextHp = Math.max(0, target.controlHp - totalDamage);
     const captured = nextHp <= 0;
 

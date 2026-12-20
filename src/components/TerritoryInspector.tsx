@@ -102,7 +102,7 @@ export const TerritoryInspector: React.FC<TerritoryInspectorProps> = ({
     : 0;
   const chargeRegenSec = Math.ceil(chargeRegenMs / 1000);
   const reinforceCdSec = Math.max(0, Math.ceil((reinforceReadyAt - nowMs) / 1000));
-  const { damage, homelandBonus, supplyCost } = computeClickDamage(
+  const { damage, homelandBonus, supplyCost, defenseReduction } = computeClickDamage(
     player,
     state,
     foundryAttackBonus
@@ -337,6 +337,9 @@ export const TerritoryInspector: React.FC<TerritoryInspectorProps> = ({
                 </div>
                 <div className="text-[11px] text-slate-500 font-mono-num">
                   {state.garrisonCount} {t(lang, 'troopsUnit')}
+                </div>
+                <div className="text-[11px] text-emerald-300/90 font-mono-num">
+                  {t(lang, 'garrisonReduction')} {defenseReduction}%
                 </div>
               </div>
               <div className="p-3 rounded-lg bg-[#0D1624] border border-slate-800/80">
@@ -689,6 +692,9 @@ export const TerritoryInspector: React.FC<TerritoryInspectorProps> = ({
                 <div className="text-xs font-mono-num text-slate-300">
                   {state.garrisonCount} {t(lang, 'troopsUnit')}
                 </div>
+              </div>
+              <div className="text-xs font-mono-num text-emerald-300/90">
+                {t(lang, 'garrisonReduction')} {defenseReduction}%
               </div>
             </div>
 
