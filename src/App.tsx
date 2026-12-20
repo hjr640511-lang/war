@@ -543,7 +543,7 @@ export default function App() {
       if (!meta) return;
       const originMeta = launchFromId
         ? TERRITORY_META_MAP[launchFromId]
-        : TERRITORY_META_MAP[faction === 'TW' ? 'tw_taipei' : 'cn_xiamen'];
+        : TERRITORY_META_MAP[faction === 'TW' ? 'tw_taipei' : 'cn_fujian'];
       const fxId = makeId('fx');
       setStrikes((prev) => [
         ...prev,
@@ -643,7 +643,7 @@ export default function App() {
     const nextPlayer = makeDefaultPlayer(uid, displayName, faction, lang);
     setPlayer(nextPlayer);
     setNeedsSetup(false);
-    setSelectedId(faction === 'TW' ? 'cn_xiamen' : 'tw_kinmen');
+    setSelectedId(faction === 'TW' ? 'cn_fujian' : 'tw_kinmen');
     if (authUser) {
       await syncPlayerToCloud(nextPlayer, true);
     }

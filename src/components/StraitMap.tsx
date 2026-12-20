@@ -318,7 +318,9 @@ export const StraitMap: React.FC<StraitMapProps> = ({
         id === 'tw_chiayi_city' ||
         id === 'cn_hongkong' ||
         id === 'cn_macau' ||
-        id === 'cn_xiamen' ||
+        id === 'cn_beijing' ||
+        id === 'cn_tianjin' ||
+        id === 'cn_shanghai' ||
         id === 'tw_kinmen' ||
         id === 'tw_matsu' ||
         id === 'tw_penghu'
@@ -862,17 +864,8 @@ export const StraitMap: React.FC<StraitMapProps> = ({
                             meta.id === 'tw_matsu' ||
                             meta.id === 'tw_tainan' ||
                             meta.id === 'tw_taoyuan'))
-                      : camera.scale >= 1.55 ||
-                        meta.tier === 'capital' ||
-                        meta.inlandLocked ||
-                        meta.id === 'cn_xiamen' ||
-                        meta.id === 'cn_fuzhou' ||
-                        meta.id === 'cn_guangzhou' ||
-                        meta.id === 'cn_hongkong' ||
-                        meta.id === 'cn_hainan' ||
-                        meta.id === 'cn_shandong' ||
-                        meta.id === 'cn_hubei' ||
-                        meta.id === 'cn_hunan');
+                      : camera.scale >= 1.35 ||
+                        (meta.id !== 'cn_macau' && meta.id !== 'cn_tianjin'));
 
                 if (!showLabel) return null;
 
