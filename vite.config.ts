@@ -6,6 +6,8 @@ import {defineConfig} from 'vite';
 
 export default defineConfig(() => {
   return {
+    // GitHub Pages serves this project at https://hjr640511-lang.github.io/war/
+    base: process.env.GITHUB_PAGES === 'true' ? '/war/' : '/',
     plugins: [
       react(),
       tailwindcss(),

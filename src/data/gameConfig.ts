@@ -1,11 +1,13 @@
 import { isTerritoryUnlocked } from './territories';
 import type { BuildingKey, PlayerProfile, TerritoryMeta, TerritoryState } from '../types/game';
 
+const assetBase = import.meta.env.BASE_URL;
+
 export const ASSETS = {
-  specOps: '/src/assets/images/unit_amphibious_specops_1797735645472.jpg',
-  missiles: '/src/assets/images/unit_missile_battery_1797735648145.jpg',
-  stealthWings: '/src/assets/images/unit_stealth_wing_1797735647275.jpg',
-  emblem: '/src/assets/images/emblem_strait_command_1797735649189.jpg',
+  specOps: `${assetBase}src/assets/images/unit_amphibious_specops_1797735645472.jpg`,
+  missiles: `${assetBase}src/assets/images/unit_missile_battery_1797735648145.jpg`,
+  stealthWings: `${assetBase}src/assets/images/unit_stealth_wing_1797735647275.jpg`,
+  emblem: `${assetBase}src/assets/images/emblem_strait_command_1797735649189.jpg`,
 } as const;
 
 export interface BuildingConfig {
