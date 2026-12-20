@@ -28,7 +28,6 @@ interface AiRosterEntry {
 const AI_ROSTER: AiRosterEntry[] = [
   { uid: 'ai_tw_north', nameTw: '北疆守備官', nameCn: '北疆守备官', faction: 'TW', infantry: 86, armored: 20, specOps: 1, missiles: 0, stealthWings: 0 },
   { uid: 'ai_tw_penghu', nameTw: '澎湖巡防長', nameCn: '澎湖巡防长', faction: 'TW', infantry: 74, armored: 16, specOps: 0, missiles: 1, stealthWings: 0 },
-  { uid: 'ai_tw_south', nameTw: '高屏聯防官', nameCn: '高屏联防官', faction: 'TW', infantry: 92, armored: 22, specOps: 1, missiles: 0, stealthWings: 0 },
   { uid: 'ai_tw_east', nameTw: '東岸機動隊', nameCn: '东岸机动队', faction: 'TW', infantry: 70, armored: 18, specOps: 0, missiles: 0, stealthWings: 1 },
   { uid: 'ai_tw_central', nameTw: '中部裝甲群', nameCn: '中部装甲群', faction: 'TW', infantry: 64, armored: 28, specOps: 0, missiles: 0, stealthWings: 0 },
   { uid: 'ai_tw_islands', nameTw: '金馬前哨長', nameCn: '金马前哨长', faction: 'TW', infantry: 78, armored: 14, specOps: 1, missiles: 1, stealthWings: 0 },
