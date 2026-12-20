@@ -1625,7 +1625,7 @@ export default function App() {
       return;
     }
 
-    const repair = 65 + player.missiles * 15;
+    const repair = 20 + player.missiles * 4;
     const nextTerritory: TerritoryState = {
       ...target,
       controlHp: Math.min(target.maxHp, target.controlHp + repair),

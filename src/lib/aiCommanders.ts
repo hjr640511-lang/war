@@ -191,7 +191,7 @@ export function runAiWave(
 
     if (shouldReinforce) {
       const target = reinforceTargets[0];
-      const repair = 42 + actor.missiles * 8;
+      const repair = 14 + actor.missiles * 2;
       const nextTerritory: TerritoryState = {
         ...target,
         controlHp: Math.min(target.maxHp, target.controlHp + repair),
