@@ -1026,7 +1026,14 @@ export default function App() {
     const unsub = onSnapshot(
       ref,
       (snap) => {
-        if (!snap.exists()) return;
+        plagueCloudDeniedRef.current = false;
+        if (!snap.exists()) {
+          const fresh = { eventId: plague.id, hp: PLAGUE_ALIEN_HP, defeated: false };
+          setPlagueHp(fresh.hp);
+          setPlagueDefeated(false);
+          writeLocalPlagueBoss(fresh);
+          return;
+        }
         const data = snap.data() as { hp?: number; defeated?: boolean };
         if (typeof data.hp !== 'number') return;
         const hp = Math.max(0, Math.min(PLAGUE_ALIEN_HP, Math.floor(data.hp)));
@@ -1055,10 +1062,13 @@ export default function App() {
     }
   }, [plagueFighting, plague.id, authUser, needsSetup]);
 
-  const applyPlagueDamage = async (eventId: string): Promise<{ hp: number; defeated: boolean } | null> => {
-    if (authUser && sessionHeldRef.current && !plagueCloudDeniedRef.current) {
+  const applyPlagueDamage = async (
+    eventId: string
+  ): Promise<{ hp: number; defeated: boolean } | 'defeated' | 'failed'> => {
+    if (!authUser || !sessionHeldRef.current) return 'failed';
+    const ref = doc(db, 'plague_boss', eventId);
+    for (let attempt = 0; attempt < 3; attempt += 1) {
       try {
-        const ref = doc(db, 'plague_boss', eventId);
         const result = await runTransaction(db, async (tx) => {
           const snap = await tx.get(ref);
           if (!snap.exists()) {
@@ -1075,7 +1085,7 @@ export default function App() {
           }
           const data = snap.data() as { hp?: number; defeated?: boolean };
           const currentHp = typeof data.hp === 'number' ? Math.floor(data.hp) : PLAGUE_ALIEN_HP;
-          if (data.defeated === true || currentHp <= 0) return null;
+          if (data.defeated === true || currentHp <= 0) return 'defeated' as const;
           const hp = Math.max(0, currentHp - PLAGUE_HIT_DAMAGE);
           const defeated = hp <= 0;
           tx.update(ref, {
@@ -1085,18 +1095,21 @@ export default function App() {
           });
           return { hp, defeated };
         });
-        if (result) writeLocalPlagueBoss({ eventId, hp: result.hp, defeated: result.defeated });
+        plagueCloudDeniedRef.current = false;
+        if (result === 'defeated') {
+          const cleared = { eventId, hp: 0, defeated: true };
+          writeLocalPlagueBoss(cleared);
+          setPlagueHp(0);
+          setPlagueDefeated(true);
+          return 'defeated';
+        }
+        writeLocalPlagueBoss({ eventId, hp: result.hp, defeated: result.defeated });
         return result;
       } catch {
-        plagueCloudDeniedRef.current = true;
+        if (attempt === 2) plagueCloudDeniedRef.current = true;
       }
     }
-    const local = readLocalPlagueBoss(eventId);
-    if (local.defeated) return null;
-    const hp = Math.max(0, local.hp - PLAGUE_HIT_DAMAGE);
-    const next = { eventId, hp, defeated: hp <= 0 };
-    writeLocalPlagueBoss(next);
-    return next;
+    return 'failed';
   };
 
   const handlePlagueHit = () => {
@@ -1112,7 +1125,14 @@ export default function App() {
     plagueHitAtRef.current = now;
     void (async () => {
       const damaged = await applyPlagueDamage(windowNow.id);
-      if (!damaged) {
+      if (damaged === 'failed') {
+        showToast(
+          lang === 'zh-TW' ? '異形血量暫時無法同步，這次打擊沒有生效' : '异形血量暂时无法同步，这次打击没有生效',
+          'warn'
+        );
+        return;
+      }
+      if (damaged === 'defeated') {
         showToast(lang === 'zh-TW' ? '異形已被擊退' : '异形已被击退', 'warn');
         return;
       }

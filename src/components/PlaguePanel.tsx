@@ -55,8 +55,8 @@ export const PlaguePanel: React.FC<PlaguePanelProps> = ({
         <div className="flex-1 min-h-0 flex flex-col px-4 sm:px-6 py-3 gap-2">
           <p className="shrink-0 text-sm text-rose-100 leading-relaxed">
             {zh
-              ? '瘟疫在假日同時籠罩兩岸。這隻巨大異形有固定血量，每次打擊都會扣血。血量打光後，各地控制度會全部恢復正常。'
-              : '瘟疫在假日同时笼罩两岸。这只巨大异形有固定血量，每次打击都会扣血。血量打光后，各地控制度会全部恢复正常。'}
+              ? '瘟疫在假日同時籠罩兩岸。這隻巨大異形的血量由所有人共用，每次打擊都會扣血。血量打光後，所有畫面都會顯示已擊退，各地控制度也會全部恢復正常。'
+              : '瘟疫在假日同时笼罩两岸。这只巨大异形的血量由所有人共用，每次打击都会扣血。血量打光后，所有画面都会显示已击退，各地控制度也会全部恢复正常。'}
           </p>
 
           <div className="shrink-0 grid grid-cols-3 gap-2 text-center">
