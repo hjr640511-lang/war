@@ -433,6 +433,7 @@ export default function App() {
   // Map selection & UI feedback
   const [selectedId, setSelectedId] = useState<string | null>('tw_taipei');
   const [mobileInspectorOpen, setMobileInspectorOpen] = useState(false);
+  const [garrisonMove, setGarrisonMove] = useState<{ fromId: string; amount: number } | null>(null);
   const [focusTrigger, setFocusTrigger] = useState<{ id: string; nonce: number } | null>(null);
   const [strikes, setStrikes] = useState<StrikeEffect[]>([]);
   const [toast, setToast] = useState<{ id: number; text: string; tone: 'info' | 'success' | 'warn' } | null>(null);
@@ -456,6 +457,8 @@ export default function App() {
   const incomeCatchUpDoneRef = useRef(false);
   const sessionHeldRef = useRef(false);
   const lastHitReportAtRef = useRef(0);
+  const garrisonMoveRef = useRef<{ fromId: string; amount: number } | null>(null);
+  const moveGarrisonRef = useRef<(territoryId: string) => void>(() => {});
   const [reinforceReadyAt, setReinforceReadyAt] = useState(0);
   const ratesRef = useRef({ goldPerMin: 35, steelPerMin: 28, supplyPerMin: 32 });
   const aiCloudEnabledRef = useRef(true);
@@ -465,6 +468,7 @@ export default function App() {
   const campaignExecuteLockRef = useRef<Set<string>>(new Set());
   allPlayersRef.current = allPlayers;
   territoriesRef.current = territories;
+  garrisonMoveRef.current = garrisonMove;
   aiCommandersRef.current = aiCommanders;
   alliancesRef.current = alliances;
   campaignsRef.current = campaigns;
@@ -2398,6 +2402,114 @@ export default function App() {
     ]);
   };
 
+  const handleStartGarrisonMove = (territoryId: string, amount: number) => {
+    const target = territoriesRef.current[territoryId];
+    const stationed = target?.garrisonPlayerCount || 0;
+    if (
+      !target ||
+      target.faction !== player.faction ||
+      target.ownerUid !== player.uid ||
+      target.garrisonOwnerUid !== player.uid ||
+      stationed <= 0
+    ) {
+      return;
+    }
+    const nextAmount = Math.min(stationed, Math.max(1, Math.floor(amount)));
+    const pending = { fromId: territoryId, amount: nextAmount };
+    garrisonMoveRef.current = pending;
+    setGarrisonMove(pending);
+    setSelectedId(territoryId);
+    setMobileInspectorOpen(false);
+    showToast(`${t(lang, 'moveGarrisonPick')} ${nextAmount}`, 'info');
+  };
+
+  const handleCancelGarrisonMove = () => {
+    garrisonMoveRef.current = null;
+    setGarrisonMove(null);
+  };
+
+  const handleMoveGarrison = async (territoryId: string) => {
+    const pending = garrisonMoveRef.current;
+    if (!pending) return;
+    const from = territoriesRef.current[pending.fromId];
+    const to = territoriesRef.current[territoryId];
+    const stationed = from?.garrisonPlayerCount || 0;
+    if (
+      !from ||
+      from.faction !== player.faction ||
+      from.ownerUid !== player.uid ||
+      from.garrisonOwnerUid !== player.uid ||
+      stationed <= 0
+    ) {
+      handleCancelGarrisonMove();
+      return;
+    }
+    if (
+      !to ||
+      to.id === from.id ||
+      to.faction !== player.faction ||
+      to.ownerUid !== player.uid
+    ) {
+      showToast(t(lang, 'moveGarrisonNeedOwn'), 'warn');
+      return;
+    }
+
+    const amount = Math.min(pending.amount, stationed, from.garrisonCount);
+    if (amount <= 0) {
+      handleCancelGarrisonMove();
+      return;
+    }
+    const playerPower = from.garrisonPlayerPower || 0;
+    const movedPower = Math.min(
+      from.garrisonPower,
+      amount === stationed ? playerPower : Math.round((playerPower * amount) / stationed)
+    );
+    const nextFromCount = Math.max(0, from.garrisonCount - amount);
+    const nextFrom: TerritoryState = {
+      ...from,
+      garrisonCount: nextFromCount,
+      garrisonPower: Math.max(0, from.garrisonPower - movedPower),
+      garrisonOwnerUid: nextFromCount > 0 ? from.garrisonOwnerUid : '',
+      garrisonOwnerName: nextFromCount > 0 ? from.garrisonOwnerName : '',
+      garrisonPlayerCount: stationed - amount,
+      garrisonPlayerPower: Math.max(0, playerPower - movedPower),
+    };
+    const nextTo: TerritoryState = {
+      ...to,
+      garrisonCount: to.garrisonCount + amount,
+      garrisonPower: to.garrisonPower + movedPower,
+      garrisonOwnerUid: player.uid,
+      garrisonOwnerName: player.displayName,
+      garrisonPlayerCount: (to.garrisonPlayerCount || 0) + amount,
+      garrisonPlayerPower: (to.garrisonPlayerPower || 0) + movedPower,
+    };
+
+    territoriesRef.current = {
+      ...territoriesRef.current,
+      [from.id]: nextFrom,
+      [to.id]: nextTo,
+    };
+    setTerritories(territoriesRef.current);
+    handleCancelGarrisonMove();
+    setSelectedId(to.id);
+    setMobileInspectorOpen(true);
+    tacticalAudio.playDefense();
+    const fromName = lang === 'zh-TW' ? TERRITORY_META_MAP[from.id]?.nameTw : TERRITORY_META_MAP[from.id]?.nameCn;
+    const toName = lang === 'zh-TW' ? TERRITORY_META_MAP[to.id]?.nameTw : TERRITORY_META_MAP[to.id]?.nameCn;
+    showToast(
+      lang === 'zh-TW'
+        ? `${t(lang, 'moveGarrisonDone')} ${amount}：${fromName || from.id} → ${toName || to.id}`
+        : `${t(lang, 'moveGarrisonDone')} ${amount}：${fromName || from.id} → ${toName || to.id}`,
+      'success'
+    );
+
+    await syncTerritoryToCloud(nextTo, 'garrison');
+    await syncTerritoryToCloud(nextFrom, 'garrison');
+  };
+  moveGarrisonRef.current = (territoryId: string) => {
+    void handleMoveGarrison(territoryId);
+  };
+
   const handleRecruitTroops = async (kind: 'infantry' | 'armored') => {
     if (kind === 'infantry') {
       if (player.gold < 120 || player.supply < 60) {
@@ -3021,6 +3133,11 @@ export default function App() {
   };
 
   const handleSelectTerritory = useCallback((id: string) => {
+    const pending = garrisonMoveRef.current;
+    if (pending && id !== pending.fromId) {
+      moveGarrisonRef.current(id);
+      return;
+    }
     setSelectedId(id);
     setMobileInspectorOpen(true);
   }, []);
@@ -3295,6 +3412,20 @@ export default function App() {
                 focusTrigger={focusTrigger}
                 strikes={strikes}
               />
+              {garrisonMove && (
+                <div className="absolute top-3 left-1/2 -translate-x-1/2 z-30 max-w-[92%] px-3 py-2 rounded-lg bg-sky-950/95 border border-sky-700 text-sky-50 text-xs shadow-lg flex items-center gap-2">
+                  <span>
+                    {t(lang, 'moveGarrisonPick')} {garrisonMove.amount}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleCancelGarrisonMove}
+                    className="px-2 py-1 rounded-md bg-slate-800 text-slate-100 cursor-pointer"
+                  >
+                    {t(lang, 'moveGarrisonCancel')}
+                  </button>
+                </div>
+              )}
             </div>
 
             {/* Desktop Right Command Inspector */}
@@ -3316,6 +3447,13 @@ export default function App() {
                 onSpeedUpBuilding={handleSpeedUpBuilding}
                 onDeployGarrison={handleDeployGarrison}
                 onRecallGarrison={handleRecallGarrison}
+                garrisonMoveFromId={garrisonMove?.fromId || null}
+                garrisonMoveAmount={garrisonMove?.amount || 0}
+                onStartGarrisonMove={handleStartGarrisonMove}
+                onCancelGarrisonMove={handleCancelGarrisonMove}
+                onMoveGarrison={(territoryId) => {
+                  void handleMoveGarrison(territoryId);
+                }}
                 onRecruitTroops={handleRecruitTroops}
               />
             </aside>
@@ -3341,6 +3479,13 @@ export default function App() {
                   onSpeedUpBuilding={handleSpeedUpBuilding}
                   onDeployGarrison={handleDeployGarrison}
                   onRecallGarrison={handleRecallGarrison}
+                  garrisonMoveFromId={garrisonMove?.fromId || null}
+                  garrisonMoveAmount={garrisonMove?.amount || 0}
+                  onStartGarrisonMove={handleStartGarrisonMove}
+                  onCancelGarrisonMove={handleCancelGarrisonMove}
+                  onMoveGarrison={(territoryId) => {
+                    void handleMoveGarrison(territoryId);
+                  }}
                   onRecruitTroops={handleRecruitTroops}
                 />
               </div>

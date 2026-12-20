@@ -56,6 +56,11 @@ interface TerritoryInspectorProps {
   onSpeedUpBuilding: (territoryId: string, method: 'card' | 'gems') => void;
   onDeployGarrison: (territoryId: string, amount: number) => void;
   onRecallGarrison: (territoryId: string) => void;
+  garrisonMoveFromId: string | null;
+  garrisonMoveAmount: number;
+  onStartGarrisonMove: (territoryId: string, amount: number) => void;
+  onCancelGarrisonMove: () => void;
+  onMoveGarrison: (territoryId: string) => void;
   onRecruitTroops: (kind: 'infantry' | 'armored') => void;
 }
 
@@ -77,6 +82,11 @@ export const TerritoryInspector: React.FC<TerritoryInspectorProps> = ({
   onSpeedUpBuilding,
   onDeployGarrison,
   onRecallGarrison,
+  garrisonMoveFromId,
+  garrisonMoveAmount,
+  onStartGarrisonMove,
+  onCancelGarrisonMove,
+  onMoveGarrison,
   onRecruitTroops,
 }) => {
   const [subTab, setSubTab] = useState<'combat' | 'buildings' | 'garrison'>('combat');
@@ -93,6 +103,21 @@ export const TerritoryInspector: React.FC<TerritoryInspectorProps> = ({
   const isUnlocked = isTerritoryUnlocked(meta.id, territories);
   const isCoastal = isCoastalTerritory(meta.id);
   const eligibility = getAttackEligibility(meta.id, player.faction, territories);
+  const stationed = state.garrisonPlayerCount || 0;
+  const moveTargets = Object.values(territories)
+    .filter(
+      (item) =>
+        item.id !== meta.id &&
+        item.faction === player.faction &&
+        item.ownerUid === player.uid
+    )
+    .sort((a, b) => {
+      const aMeta = TERRITORY_META_MAP[a.id];
+      const bMeta = TERRITORY_META_MAP[b.id];
+      const aName = (lang === 'zh-TW' ? aMeta?.nameTw : aMeta?.nameCn) || a.id;
+      const bName = (lang === 'zh-TW' ? bMeta?.nameTw : bMeta?.nameCn) || b.id;
+      return aName.localeCompare(bName, lang === 'zh-TW' ? 'zh-Hant' : 'zh-Hans');
+    });
   const isFriendly = state.faction === player.faction;
   const canManage = isFriendly && (!state.ownerUid || state.ownerUid === player.uid);
   const chargedPlayer = applyAttackChargeRegen(player, nowMs);
@@ -718,13 +743,65 @@ export const TerritoryInspector: React.FC<TerritoryInspectorProps> = ({
                   </button>
                 </div>
                 {(state.garrisonPlayerCount || 0) > 0 && state.garrisonOwnerUid === player.uid && (
-                  <button
-                    type="button"
-                    onClick={() => onRecallGarrison(meta.id)}
-                    className="w-full py-2 px-3 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 transition-colors cursor-pointer"
-                  >
-                    {t(lang, 'recallGarrison')}
-                  </button>
+                  <>
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => onStartGarrisonMove(meta.id, Math.min(40, stationed))}
+                        className="py-2.5 px-3 rounded-lg text-xs font-semibold bg-sky-700 hover:bg-sky-600 text-white transition-colors cursor-pointer"
+                      >
+                        {t(lang, 'moveGarrison')} ({Math.min(40, stationed)})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onStartGarrisonMove(meta.id, stationed)}
+                        className="py-2.5 px-3 rounded-lg text-xs font-semibold bg-sky-800 hover:bg-sky-700 text-white transition-colors cursor-pointer"
+                      >
+                        {t(lang, 'moveGarrisonAll')}
+                      </button>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onRecallGarrison(meta.id)}
+                      className="w-full py-2 px-3 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 transition-colors cursor-pointer"
+                    >
+                      {t(lang, 'recallGarrison')}
+                    </button>
+                  </>
+                )}
+                {garrisonMoveFromId === meta.id && (
+                  <div className="space-y-2 p-3 rounded-lg bg-sky-950/40 border border-sky-800/70">
+                    <div className="text-xs text-sky-100">
+                      {t(lang, 'moveGarrisonPick')} {garrisonMoveAmount}
+                    </div>
+                    {moveTargets.length === 0 ? (
+                      <div className="text-xs text-slate-400">{t(lang, 'moveGarrisonNoTarget')}</div>
+                    ) : (
+                      <div className="max-h-36 overflow-y-auto space-y-1">
+                        {moveTargets.map((item) => {
+                          const targetMeta = TERRITORY_META_MAP[item.id];
+                          const name = lang === 'zh-TW' ? targetMeta?.nameTw : targetMeta?.nameCn;
+                          return (
+                            <button
+                              key={item.id}
+                              type="button"
+                              onClick={() => onMoveGarrison(item.id)}
+                              className="w-full text-left py-1.5 px-2 rounded-md text-xs bg-slate-800 hover:bg-slate-700 text-slate-100 cursor-pointer"
+                            >
+                              {name || item.id}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                    <button
+                      type="button"
+                      onClick={onCancelGarrisonMove}
+                      className="w-full py-1.5 px-2 rounded-md text-xs bg-slate-900 text-slate-300 cursor-pointer"
+                    >
+                      {t(lang, 'moveGarrisonCancel')}
+                    </button>
+                  </div>
                 )}
               </div>
             ) : (
