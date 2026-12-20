@@ -5,7 +5,7 @@ import { PLAGUE_HIT_CAP, PLAGUE_HIT_SUPPLY } from '../lib/plagueEvent';
 
 interface PlaguePanelProps {
   lang: Lang;
-  remainingSec: number;
+  remainingLabel: string;
   infection: number;
   hits: number;
   lastReward: string;
@@ -17,7 +17,7 @@ const ALIENS = [0, 1, 2, 3, 4, 5, 6, 7];
 
 export const PlaguePanel: React.FC<PlaguePanelProps> = ({
   lang,
-  remainingSec,
+  remainingLabel,
   infection,
   hits,
   lastReward,
@@ -50,14 +50,14 @@ export const PlaguePanel: React.FC<PlaguePanelProps> = ({
         <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-4 space-y-4">
           <p className="text-sm text-rose-100 leading-relaxed">
             {zh
-              ? '瘟疫同時籠罩兩岸。人類正在被感染，行政區控制度會下降。點擊異形可以奪回物資，打得越多，獲得越多。'
-              : '瘟疫同时笼罩两岸。人类正在被感染，行政区控制度会下降。点击异形可以夺回物资，打得越多，获得越多。'}
+              ? '瘟疫在假日同時籠罩兩岸，當天都可以迎擊異形。人類正在被感染，行政區控制度會下降。點擊異形可以奪回物資，打得越多，獲得越多。'
+              : '瘟疫在假日同时笼罩两岸，当天都可以迎击异形。人类正在被感染，行政区控制度会下降。点击异形可以夺回物资，打得越多，获得越多。'}
           </p>
 
           <div className="grid grid-cols-3 gap-2 text-center">
             <div className="rounded-lg bg-[#24151a] border border-rose-900/50 px-2 py-2">
               <div className="text-[11px] text-rose-200">{zh ? '剩餘' : '剩余'}</div>
-              <div className="text-sm font-semibold text-white">{remainingSec}s</div>
+              <div className="text-sm font-semibold text-white">{remainingLabel}</div>
             </div>
             <div className="rounded-lg bg-[#24151a] border border-rose-900/50 px-2 py-2">
               <div className="text-[11px] text-rose-200">{zh ? '人類感染' : '人类感染'}</div>

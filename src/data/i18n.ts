@@ -182,6 +182,7 @@ export const TRANSLATIONS = {
     chatLoadFailed: '傳訊頻道暫時無法同步。',
     plagueSky: '天空瘟疫',
     plagueOpen: '迎擊異形',
+    plagueNext: '下次天空瘟疫',
   },
   'zh-CN': {
     appName: '海峡争霸',
@@ -364,6 +365,7 @@ export const TRANSLATIONS = {
     chatLoadFailed: '传讯频道暂时无法同步。',
     plagueSky: '天空瘟疫',
     plagueOpen: '迎击异形',
+    plagueNext: '下次天空瘟疫',
   },
 } as const;
 

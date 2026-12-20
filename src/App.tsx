@@ -61,6 +61,7 @@ import {
   PLAGUE_HIT_CAP,
   PLAGUE_HIT_SUPPLY,
   PLAGUE_INFECTION_FLOOR,
+  formatPlagueRemain,
   plagueHitReward,
   plagueWindow,
   readPlagueHits,
@@ -1136,22 +1137,19 @@ export default function App() {
       if (ids.length === 0) return;
       const next = { ...current };
       const touched: TerritoryState[] = [];
-      const start = Math.floor(Date.now() / 5000) % ids.length;
-      for (let i = 0; i < Math.min(4, ids.length); i += 1) {
-        const state = current[ids[(start + i) % ids.length]];
-        const floor = Math.max(1, Math.round(state.maxHp * PLAGUE_INFECTION_FLOOR));
-        if (state.controlHp <= floor) continue;
-        const damaged = { ...state, controlHp: Math.max(floor, state.controlHp - 3) };
-        next[state.id] = damaged;
-        touched.push(damaged);
-      }
-      if (touched.length === 0) return;
+      const start = Math.floor(Date.now() / 120000) % ids.length;
+      const state = current[ids[start]];
+      const floor = Math.max(1, Math.round(state.maxHp * PLAGUE_INFECTION_FLOOR));
+      if (state.controlHp <= floor) return;
+      const damaged = { ...state, controlHp: Math.max(floor, state.controlHp - 2) };
+      next[state.id] = damaged;
+      touched.push(damaged);
       territoriesRef.current = next;
       setTerritories(next);
       for (const territory of touched) {
         void syncTerritoryToCloud(territory, 'combat');
       }
-    }, 5000);
+    }, 120000);
     return () => window.clearInterval(timer);
   }, [syncTerritoryToCloud]);
 
@@ -2660,6 +2658,22 @@ export default function App() {
             {player.faction === 'TW' ? t(lang, 'factionTWShort') : t(lang, 'factionCNShort')}
           </span>
           <span className="text-slate-700" aria-hidden="true">|</span>
+          {plague.active ? (
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab('map');
+                setPlagueOpen(true);
+              }}
+              className="px-2.5 py-1 rounded-md bg-rose-700 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+            >
+              {t(lang, 'plagueSky')} · {t(lang, 'plagueOpen')} · {formatPlagueRemain(plague.remainingMs, lang)}
+            </button>
+          ) : (
+            <span className="px-2.5 py-1 rounded-md bg-[#24151a] border border-rose-900/60 text-rose-100 text-xs font-semibold whitespace-nowrap">
+              {t(lang, 'plagueNext')} · {formatPlagueRemain(plague.remainingMs, lang)}
+            </span>
+          )}
           <button
             type="button"
             onClick={() => setActiveTab('chat')}
@@ -2740,17 +2754,6 @@ export default function App() {
           <div className="w-full h-full flex flex-col lg:flex-row">
             {/* Map Canvas */}
             <div className="flex-1 min-h-0 relative">
-              {plague.active && (
-                <div className="absolute top-2 left-1/2 -translate-x-1/2 z-30 px-3">
-                  <button
-                    type="button"
-                    onClick={() => setPlagueOpen(true)}
-                    className="px-3 py-1.5 rounded-lg bg-rose-700 text-white text-xs font-semibold shadow-lg cursor-pointer whitespace-nowrap"
-                  >
-                    {t(lang, 'plagueSky')} · {t(lang, 'plagueOpen')} · {Math.ceil(plague.remainingMs / 1000)}s
-                  </button>
-                </div>
-              )}
               <StraitMap
                 lang={lang}
                 playerFaction={player.faction}
@@ -2941,7 +2944,7 @@ export default function App() {
       {plagueOpen && plague.active && (
         <PlaguePanel
           lang={lang}
-          remainingSec={Math.ceil(plague.remainingMs / 1000)}
+          remainingLabel={formatPlagueRemain(plague.remainingMs, lang)}
           infection={plague.infection}
           hits={plagueHits}
           lastReward={plagueReward}
