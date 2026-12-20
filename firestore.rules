@@ -278,10 +278,19 @@ service cloud.firestore {
             incoming().faction != existing().faction
             && incoming().buildingType == ''
             && incoming().buildingCompletesAt == 0
-            && incoming().bFinanceLv <= existing().bFinanceLv
-            && incoming().bFoundryLv <= existing().bFoundryLv
-            && incoming().bDepotLv <= existing().bDepotLv
-            && incoming().bFortressLv <= existing().bFortressLv
+            && (
+              incoming().bFinanceLv <= existing().bFinanceLv
+              || incoming().bFinanceLv == (territoryId in ['tw_taipei', 'cn_shanghai', 'cn_beijing', 'cn_sichuan'] ? 2 : 1)
+            )
+            && (
+              incoming().bFoundryLv <= existing().bFoundryLv
+              || incoming().bFoundryLv == (territoryId in ['tw_taipei', 'cn_shanghai', 'cn_beijing', 'cn_sichuan'] ? 2 : 1)
+            )
+            && (incoming().bDepotLv <= existing().bDepotLv || incoming().bDepotLv == 1)
+            && (
+              incoming().bFortressLv <= existing().bFortressLv
+              || incoming().bFortressLv == (territoryId in ['tw_taipei', 'cn_shanghai', 'cn_beijing', 'cn_sichuan'] ? 2 : 1)
+            )
             && incoming().maxHp <= existing().maxHp
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'faction', 'ownerUid', 'ownerName', 'allianceId', 'allianceTag',

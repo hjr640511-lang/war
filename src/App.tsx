@@ -1117,6 +1117,8 @@ export default function App() {
     for (const id of Object.keys(territories)) {
       const st = territories[id];
       if (st.buildingType && st.buildingCompletesAt > 0 && st.buildingCompletesAt <= nowMs) {
+        const canFinish = st.faction === player.faction && (!st.ownerUid || st.ownerUid === player.uid);
+        if (!canFinish) continue;
         const keyToken = `${id}_${st.buildingCompletesAt}`;
         if (completedBuildIdsRef.current.has(keyToken)) continue;
         completedBuildIdsRef.current.add(keyToken);
@@ -1147,7 +1149,7 @@ export default function App() {
         }
       }
     }
-  }, [nowMs, territories, player.faction, lang, showToast, syncTerritoryToCloud]);
+  }, [nowMs, territories, player.faction, player.uid, lang, showToast, syncTerritoryToCloud]);
 
   // Sign In with Google
   const handleSignIn = async () => {
