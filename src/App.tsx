@@ -39,10 +39,15 @@ import { ShopPanel } from './components/ShopPanel';
 import { StraitMap } from './components/StraitMap';
 import { TerritoryInspector } from './components/TerritoryInspector';
 import {
+  ATTACK_CHARGE_MAX,
+  ATTACK_CLICK_GOLD,
   BUILDINGS,
-  computeAttackDamage,
+  applyAttackChargeRegen,
+  computeClickDamage,
   computePlayerCombatPower,
   computePlayerRates,
+  readAttackCharges,
+  spendAttackCharge,
   getBuildingLevel,
   getBuildingUpgradeCost,
   type EliteUnitPack,
@@ -94,6 +99,7 @@ import type {
 } from './types/game';
 
 const LOCAL_PROFILE_KEY = 'strait_war_local_profile_v1';
+const LOCAL_ATTACK_CHARGES_KEY = 'strait_war_attack_charges_v1';
 const LOCAL_WORLD_KEY = 'strait_war_local_world_v1';
 const LOCAL_LANG_KEY = 'strait_war_lang_v1';
 
@@ -225,6 +231,7 @@ function makeDefaultPlayer(
     stealthWings: 0,
     power: 315,
     captures: 0,
+    attackCharges: ATTACK_CHARGE_MAX,
     attackCooldownUntil: 0,
     lastResourceTick: Date.now(),
     lang,
@@ -238,6 +245,42 @@ function makeDefaultPlayer(
 
 function makeId(prefix: string): string {
   return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function readSavedAttackCharges(uid: string): { attackCharges: number; attackCooldownUntil: number } | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem(LOCAL_ATTACK_CHARGES_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { uid?: string; attackCharges?: number; attackCooldownUntil?: number };
+    if (parsed.uid !== uid) return null;
+    if (typeof parsed.attackCharges !== 'number' || typeof parsed.attackCooldownUntil !== 'number') return null;
+    return {
+      attackCharges: parsed.attackCharges,
+      attackCooldownUntil: parsed.attackCooldownUntil,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function hydratePlayerCharges(data: PlayerProfile): PlayerProfile {
+  const saved = typeof data.attackCharges === 'number' ? null : readSavedAttackCharges(data.uid);
+  return applyAttackChargeRegen(
+    {
+      ...data,
+      attackCharges:
+        typeof data.attackCharges === 'number'
+          ? data.attackCharges
+          : saved?.attackCharges ?? ATTACK_CHARGE_MAX,
+      attackCooldownUntil:
+        typeof data.attackCharges === 'number'
+          ? data.attackCooldownUntil
+          : saved?.attackCooldownUntil ?? data.attackCooldownUntil ?? 0,
+      lastResourceTick: typeof data.lastResourceTick === 'number' ? data.lastResourceTick : Date.now(),
+    },
+    Date.now()
+  );
 }
 
 function readTimeMs(value: TerritoryState['updatedAt'] | BattleReport['createdAt']): number {
@@ -324,6 +367,8 @@ export default function App() {
   const resourceTickRef = useRef(false);
   const incomeCatchUpDoneRef = useRef(false);
   const sessionHeldRef = useRef(false);
+  const lastHitReportAtRef = useRef(0);
+  const [reinforceReadyAt, setReinforceReadyAt] = useState(0);
   const ratesRef = useRef({ goldPerMin: 35, steelPerMin: 28, supplyPerMin: 32 });
   const aiCloudEnabledRef = useRef(true);
   const aiSyncWarnedRef = useRef(false);
@@ -406,11 +451,7 @@ export default function App() {
           if (snap.exists()) {
             const data = snap.data() as PlayerProfile;
             incomeCatchUpDoneRef.current = false;
-            setPlayer({
-              ...data,
-              lastResourceTick:
-                typeof data.lastResourceTick === 'number' ? data.lastResourceTick : Date.now(),
-            });
+            setPlayer(hydratePlayerCharges(data));
             setLang(data.lang === 'zh-CN' ? 'zh-CN' : 'zh-TW');
             setNeedsSetup(false);
           } else {
@@ -529,6 +570,22 @@ export default function App() {
       // ignore quota errors
     }
   }, [player, authUser, needsSetup]);
+
+  useEffect(() => {
+    if (!player.uid || player.uid === 'guest_commander') return;
+    try {
+      localStorage.setItem(
+        LOCAL_ATTACK_CHARGES_KEY,
+        JSON.stringify({
+          uid: player.uid,
+          attackCharges: readAttackCharges(player),
+          attackCooldownUntil: player.attackCooldownUntil,
+        })
+      );
+    } catch {
+      // ignore quota errors
+    }
+  }, [player.uid, player.attackCharges, player.attackCooldownUntil]);
 
   // Live Firestore subscriptions (public game collections bounded with where + limit)
   useEffect(() => {
@@ -691,13 +748,16 @@ export default function App() {
       setNowMs(now);
       if (authUserRef.current && !needsSetupRef.current && !incomeCatchUpDoneRef.current) return;
       resourceTickRef.current = true;
-      setPlayer((prev) => ({
-        ...prev,
-        gold: Math.min(9999999, prev.gold + rates.goldPerMin / 60),
-        steel: Math.min(9999999, prev.steel + rates.steelPerMin / 60),
-        supply: Math.min(9999999, prev.supply + rates.supplyPerMin / 60),
-        lastResourceTick: now,
-      }));
+      setPlayer((prev) => {
+        const charged = applyAttackChargeRegen(prev, now);
+        return {
+          ...charged,
+          gold: Math.min(9999999, charged.gold + rates.goldPerMin / 60),
+          steel: Math.min(9999999, charged.steel + rates.steelPerMin / 60),
+          supply: Math.min(9999999, charged.supply + rates.supplyPerMin / 60),
+          lastResourceTick: now,
+        };
+      });
     }, 1000);
     return () => window.clearInterval(timer);
   }, [rates.goldPerMin, rates.steelPerMin, rates.supplyPerMin]);
@@ -725,6 +785,7 @@ export default function App() {
         stealthWings: Math.floor(nextPlayer.stealthWings),
         power: Math.floor(nextPlayer.power),
         captures: Math.floor(nextPlayer.captures),
+        attackCharges: readAttackCharges(nextPlayer),
         attackCooldownUntil: Math.floor(nextPlayer.attackCooldownUntil),
         lastResourceTick:
           typeof nextPlayer.lastResourceTick === 'number' ? nextPlayer.lastResourceTick : Date.now(),
@@ -756,6 +817,7 @@ export default function App() {
             stealthWings: payload.stealthWings,
             power: payload.power,
             captures: payload.captures,
+            attackCharges: payload.attackCharges,
             attackCooldownUntil: payload.attackCooldownUntil,
             lastResourceTick: payload.lastResourceTick,
             lang: payload.lang,
@@ -763,7 +825,43 @@ export default function App() {
           });
         }
       } catch (err) {
-        handleFirestoreError(err, isCreate ? OperationType.CREATE : OperationType.UPDATE, `players/${authUser.uid}`);
+        // Live rules may still reject the new attackCharges field until they are deployed.
+        try {
+          if (isCreate) {
+            const legacyPayload = { ...payload };
+            delete (legacyPayload as { attackCharges?: number }).attackCharges;
+            await setDoc(ref, {
+              ...legacyPayload,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          } else {
+            await updateDoc(ref, {
+              displayName: payload.displayName,
+              faction: payload.faction,
+              allianceId: payload.allianceId,
+              allianceTag: payload.allianceTag,
+              gold: payload.gold,
+              steel: payload.steel,
+              supply: payload.supply,
+              gems: payload.gems,
+              speedups: payload.speedups,
+              infantry: payload.infantry,
+              armored: payload.armored,
+              specOps: payload.specOps,
+              missiles: payload.missiles,
+              stealthWings: payload.stealthWings,
+              power: payload.power,
+              captures: payload.captures,
+              attackCooldownUntil: payload.attackCooldownUntil,
+              lastResourceTick: payload.lastResourceTick,
+              lang: payload.lang,
+              updatedAt: serverTimestamp(),
+            });
+          }
+        } catch (retryErr) {
+          handleFirestoreError(retryErr, isCreate ? OperationType.CREATE : OperationType.UPDATE, `players/${authUser.uid}`);
+        }
       }
     },
     [authUser]
@@ -1323,11 +1421,14 @@ export default function App() {
   // ==================== COMBAT & GARRISON HANDLERS ====================
 
   const handleAttackTerritory = async (territoryId: string) => {
+    const now = Date.now();
+    const currentPlayer = applyAttackChargeRegen(playerRef.current, now);
+    const currentTerritories = territoriesRef.current;
     const meta = TERRITORY_META_MAP[territoryId];
-    const target = territories[territoryId];
+    const target = currentTerritories[territoryId];
     if (!meta || !target) return;
 
-    const eligibility = getAttackEligibility(territoryId, player.faction, territories);
+    const eligibility = getAttackEligibility(territoryId, currentPlayer.faction, currentTerritories);
     if (!eligibility.canAttack) {
       if (eligibility.reason === 'inland_locked') {
         showToast(t(lang, 'toastCannotAttackLocked'), 'warn');
@@ -1341,13 +1442,14 @@ export default function App() {
       return;
     }
 
-    if (player.attackCooldownUntil > Date.now()) {
-      showToast(t(lang, 'toastCooldownWait'), 'warn');
+    const spentPlayer = spendAttackCharge(currentPlayer, now);
+    if (!spentPlayer) {
+      showToast(t(lang, 'toastNoAttackCharges'), 'warn');
       return;
     }
 
-    const { damage, supplyCost } = computeAttackDamage(player, target, rates.foundryAttackBonus);
-    if (player.supply < supplyCost) {
+    const { damage, supplyCost } = computeClickDamage(spentPlayer, target, rates.foundryAttackBonus);
+    if (spentPlayer.supply < supplyCost) {
       showToast(t(lang, 'toastNotEnoughRes'), 'warn');
       return;
     }
@@ -1359,15 +1461,15 @@ export default function App() {
       ? resetCapturedTerritory(
           {
             ...target,
-            faction: player.faction,
-            ownerUid: player.uid,
-            ownerName: player.displayName,
-            allianceId: player.allianceId,
-            allianceTag: player.allianceTag,
+            faction: spentPlayer.faction,
+            ownerUid: spentPlayer.uid,
+            ownerName: spentPlayer.displayName,
+            allianceId: spentPlayer.allianceId,
+            allianceTag: spentPlayer.allianceTag,
             garrisonPower: 35,
             garrisonCount: 10,
-            garrisonOwnerUid: player.uid,
-            garrisonOwnerName: player.displayName,
+            garrisonOwnerUid: spentPlayer.uid,
+            garrisonOwnerName: spentPlayer.displayName,
             garrisonPlayerCount: 0,
             garrisonPlayerPower: 0,
           },
@@ -1382,21 +1484,22 @@ export default function App() {
         };
 
     const nextPlayer: PlayerProfile = {
-      ...player,
-      supply: Math.max(0, player.supply - supplyCost),
-      gold: player.gold + (captured ? 180 : 40),
-      captures: player.captures + (captured ? 1 : 0),
-      attackCooldownUntil: Date.now() + rates.personalCdSec * 1000,
+      ...spentPlayer,
+      supply: Math.max(0, spentPlayer.supply - supplyCost),
+      gold: spentPlayer.gold + (captured ? 180 : ATTACK_CLICK_GOLD),
+      captures: spentPlayer.captures + (captured ? 1 : 0),
     };
     nextPlayer.power = computePlayerCombatPower(nextPlayer);
 
-    const nextTerritoriesMap = { ...territories, [territoryId]: nextTerritory };
+    const nextTerritoriesMap = { ...currentTerritories, [territoryId]: nextTerritory };
+    playerRef.current = nextPlayer;
+    territoriesRef.current = nextTerritoriesMap;
     setTerritories(nextTerritoriesMap);
     setPlayer(nextPlayer);
 
     triggerStrikeFx(
       territoryId,
-      player.faction,
+      spentPlayer.faction,
       damage,
       captured,
       false,
@@ -1406,29 +1509,34 @@ export default function App() {
     if (captured) {
       tacticalAudio.playCapture();
       showToast(`${t(lang, 'toastCaptured')}：${lang === 'zh-TW' ? meta.nameTw : meta.nameCn}`, 'success');
-      announceNewlyUnlocked(territories, nextTerritoriesMap);
+      announceNewlyUnlocked(currentTerritories, nextTerritoriesMap);
     } else {
       tacticalAudio.playAttack();
       showToast(`${t(lang, 'toastAttackHit')} -${damage}`, 'info');
     }
 
+    const shouldReport = captured || now - lastHitReportAtRef.current >= 4000;
+    if (shouldReport) lastHitReportAtRef.current = now;
+
     await Promise.all([
       syncTerritoryToCloud(nextTerritory, captured ? 'capture' : 'combat'),
       syncPlayerToCloud(nextPlayer),
-      pushBattleReport({
-        type: captured ? 'capture' : 'attack',
-        territoryId,
-        territoryNameTw: meta.nameTw,
-        territoryNameCn: meta.nameCn,
-        attackerUid: player.uid,
-        attackerName: player.displayName,
-        attackerFaction: player.faction,
-        allianceTag: player.allianceTag,
-        defenderFaction: target.faction,
-        damage,
-        remainingHp: nextTerritory.controlHp,
-        captured,
-      }),
+      shouldReport
+        ? pushBattleReport({
+            type: captured ? 'capture' : 'attack',
+            territoryId,
+            territoryNameTw: meta.nameTw,
+            territoryNameCn: meta.nameCn,
+            attackerUid: spentPlayer.uid,
+            attackerName: spentPlayer.displayName,
+            attackerFaction: spentPlayer.faction,
+            allianceTag: spentPlayer.allianceTag,
+            defenderFaction: target.faction,
+            damage,
+            remainingHp: nextTerritory.controlHp,
+            captured,
+          })
+        : Promise.resolve(),
     ]);
   };
 
@@ -1437,7 +1545,7 @@ export default function App() {
     const target = territories[territoryId];
     if (!meta || !target || target.faction !== player.faction) return;
 
-    if (player.attackCooldownUntil > Date.now()) {
+    if (reinforceReadyAt > Date.now()) {
       showToast(t(lang, 'toastCooldownWait'), 'warn');
       return;
     }
@@ -1458,8 +1566,8 @@ export default function App() {
     const nextPlayer: PlayerProfile = {
       ...player,
       supply: Math.max(0, player.supply - 25),
-      attackCooldownUntil: Date.now() + Math.max(5, Math.round(rates.personalCdSec * 0.7)) * 1000,
     };
+    setReinforceReadyAt(Date.now() + 8000);
 
     setTerritories((prev) => ({ ...prev, [territoryId]: nextTerritory }));
     setPlayer(nextPlayer);
@@ -2090,10 +2198,6 @@ export default function App() {
       }
       return;
     }
-    if (player.attackCooldownUntil > Date.now()) {
-      showToast(t(lang, 'toastCooldownWait'), 'warn');
-      return;
-    }
     if (player.supply < 35) {
       showToast(t(lang, 'toastNotEnoughRes'), 'warn');
       return;
@@ -2141,7 +2245,6 @@ export default function App() {
       supply: player.supply - 35,
       captures: player.captures + (captured ? 1 : 0),
       gold: player.gold + 260,
-      attackCooldownUntil: Date.now() + rates.personalCdSec * 1000,
     };
     nextPlayer.power = computePlayerCombatPower(nextPlayer);
     setPlayer(nextPlayer);
@@ -2270,7 +2373,12 @@ export default function App() {
     if (cn === TERRITORIES.length) return 'CN' as const;
     return null;
   }, [territories]);
-  const cdSec = Math.max(0, Math.ceil((player.attackCooldownUntil - nowMs) / 1000));
+  const chargedPlayer = applyAttackChargeRegen(player, nowMs);
+  const attackCharges = readAttackCharges(chargedPlayer);
+  const chargeRegenSec =
+    attackCharges < ATTACK_CHARGE_MAX
+      ? Math.max(0, Math.ceil((chargedPlayer.attackCooldownUntil - nowMs) / 1000))
+      : 0;
 
   const navItems: { id: ActiveTab; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
     { id: 'map', label: t(lang, 'navMap'), icon: Map },
@@ -2369,11 +2477,12 @@ export default function App() {
         </div>
 
         <div className="flex items-center gap-3 shrink-0 text-xs">
-          {/* Personal Attack CD Readout */}
+          {/* Attack charge readout */}
           <div className="hidden sm:flex items-center gap-1.5 font-mono-num whitespace-nowrap">
-            <Clock className={`w-3.5 h-3.5 ${cdSec > 0 ? 'text-amber-400' : 'text-emerald-400'}`} />
-            <span className={cdSec > 0 ? 'text-amber-300' : 'text-emerald-400'}>
-              {cdSec > 0 ? `CD ${cdSec}s` : t(lang, 'attackReady')}
+            <Clock className={`w-3.5 h-3.5 ${attackCharges > 0 ? 'text-emerald-400' : 'text-amber-400'}`} />
+            <span className={attackCharges > 0 ? 'text-emerald-400' : 'text-amber-300'}>
+              {attackCharges}/{ATTACK_CHARGE_MAX}
+              {chargeRegenSec > 0 ? ` · ${chargeRegenSec}s` : ''}
             </span>
           </div>
 
@@ -2438,6 +2547,7 @@ export default function App() {
                 player={player}
                 foundryAttackBonus={rates.foundryAttackBonus}
                 nowMs={nowMs}
+                reinforceReadyAt={reinforceReadyAt}
                 onSelectTerritory={handleLocateTerritory}
                 onAttack={handleAttackTerritory}
                 onReinforce={handleReinforceTerritory}
@@ -2461,6 +2571,7 @@ export default function App() {
                   player={player}
                   foundryAttackBonus={rates.foundryAttackBonus}
                   nowMs={nowMs}
+                  reinforceReadyAt={reinforceReadyAt}
                   onCloseMobile={() => setMobileInspectorOpen(false)}
                   onSelectTerritory={handleLocateTerritory}
                   onAttack={handleAttackTerritory}

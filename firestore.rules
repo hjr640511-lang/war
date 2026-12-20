@@ -52,7 +52,7 @@ service cloud.firestore {
         'uid', 'displayName', 'faction', 'allianceId', 'allianceTag',
         'gold', 'steel', 'supply', 'gems', 'speedups',
         'infantry', 'armored', 'specOps', 'missiles', 'stealthWings',
-        'power', 'captures', 'attackCooldownUntil', 'lastResourceTick',
+        'power', 'captures', 'attackCharges', 'attackCooldownUntil', 'lastResourceTick',
         'lang', 'visibility', 'createdAt', 'updatedAt'
       ])
       && isValidId(data.uid)
@@ -73,6 +73,7 @@ service cloud.firestore {
       && isNonNegNumber(data.power, 999999999)
       && isNonNegNumber(data.captures, 999999)
       && isNonNegNumber(data.attackCooldownUntil, 9999999999999)
+      && (!('attackCharges' in data) || isNonNegNumber(data.attackCharges, 8))
       && isNonNegNumber(data.lastResourceTick, 9999999999999)
       && isValidLang(data.lang)
       && data.visibility == 'public'
@@ -244,7 +245,7 @@ service cloud.firestore {
           'displayName', 'faction', 'allianceId', 'allianceTag',
           'gold', 'steel', 'supply', 'gems', 'speedups',
           'infantry', 'armored', 'specOps', 'missiles', 'stealthWings',
-          'power', 'captures', 'attackCooldownUntil', 'lastResourceTick',
+          'power', 'captures', 'attackCharges', 'attackCooldownUntil', 'lastResourceTick',
           'lang', 'updatedAt'
         ]);
       allow delete: if false;

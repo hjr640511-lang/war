@@ -82,6 +82,7 @@ export interface PlayerProfile {
   stealthWings: number;
   power: number;
   captures: number;
+  attackCharges?: number;
   attackCooldownUntil: number;
   lastResourceTick: number;
   lang: Lang;

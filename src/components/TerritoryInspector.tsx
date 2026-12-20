@@ -16,9 +16,12 @@ import {
 } from 'lucide-react';
 import {
   BUILDINGS,
-  computeAttackDamage,
+  applyAttackChargeRegen,
+  ATTACK_CHARGE_MAX,
+  computeClickDamage,
   getBuildingLevel,
   getBuildingUpgradeCost,
+  readAttackCharges,
 } from '../data/gameConfig';
 import { t } from '../data/i18n';
 import {
@@ -43,6 +46,7 @@ interface TerritoryInspectorProps {
   player: PlayerProfile;
   foundryAttackBonus: number;
   nowMs: number;
+  reinforceReadyAt: number;
   onCloseMobile?: () => void;
   onSelectTerritory: (territoryId: string) => void;
   onAttack: (territoryId: string) => void;
@@ -63,6 +67,7 @@ export const TerritoryInspector: React.FC<TerritoryInspectorProps> = ({
   player,
   foundryAttackBonus,
   nowMs,
+  reinforceReadyAt,
   onCloseMobile,
   onSelectTerritory,
   onAttack,
@@ -90,13 +95,19 @@ export const TerritoryInspector: React.FC<TerritoryInspectorProps> = ({
   const eligibility = getAttackEligibility(meta.id, player.faction, territories);
   const isFriendly = state.faction === player.faction;
   const canManage = isFriendly && (!state.ownerUid || state.ownerUid === player.uid);
-  const cdRemainingMs = Math.max(0, player.attackCooldownUntil - nowMs);
-  const cdSec = Math.ceil(cdRemainingMs / 1000);
-  const { damage, homelandBonus, supplyCost } = computeAttackDamage(
+  const chargedPlayer = applyAttackChargeRegen(player, nowMs);
+  const attackCharges = readAttackCharges(chargedPlayer);
+  const chargeRegenMs = attackCharges < ATTACK_CHARGE_MAX
+    ? Math.max(0, chargedPlayer.attackCooldownUntil - nowMs)
+    : 0;
+  const chargeRegenSec = Math.ceil(chargeRegenMs / 1000);
+  const reinforceCdSec = Math.max(0, Math.ceil((reinforceReadyAt - nowMs) / 1000));
+  const { damage, homelandBonus, supplyCost } = computeClickDamage(
     player,
     state,
     foundryAttackBonus
   );
+  const canClickAttack = attackCharges > 0 && player.supply >= supplyCost;
 
   const isBuildingNow = !!(state.buildingType && state.buildingCompletesAt > nowMs);
   const buildRemainingSec = isBuildingNow
@@ -345,19 +356,24 @@ export const TerritoryInspector: React.FC<TerritoryInspectorProps> = ({
               </div>
             </div>
 
-            {/* Personal Cooldown Status */}
-            <div className="p-3 rounded-lg bg-[#0D1624] border border-slate-800/80 flex items-center gap-2">
-              <Clock className={`w-4 h-4 ${cdSec > 0 ? 'text-amber-400' : 'text-emerald-400'}`} />
-              <div className="text-xs">
-                <div className="text-slate-300 font-medium">
-                  {cdSec > 0 ? t(lang, 'attackCooldown') : t(lang, 'attackReady')}
+            {/* Attack charge status */}
+            <div className="p-3 rounded-lg bg-[#0D1624] border border-slate-800/80 space-y-1.5">
+              <div className="flex items-center gap-2">
+                <Clock className={`w-4 h-4 ${attackCharges > 0 ? 'text-emerald-400' : 'text-amber-400'}`} />
+                <div className="text-xs flex-1">
+                  <div className="text-slate-300 font-medium">{t(lang, 'attackCharges')}</div>
+                  <div className={`font-mono-num font-semibold ${attackCharges > 0 ? 'text-emerald-400' : 'text-amber-400'}`}>
+                    {attackCharges}/{ATTACK_CHARGE_MAX}
+                  </div>
                 </div>
-                {cdSec > 0 && (
-                  <div className="text-amber-400 font-mono-num font-semibold">
-                    {cdSec}s
+                {chargeRegenSec > 0 && (
+                  <div className="text-right text-xs">
+                    <div className="text-slate-400">{t(lang, 'attackChargeRegen')}</div>
+                    <div className="text-amber-400 font-mono-num font-semibold">{chargeRegenSec}s</div>
                   </div>
                 )}
               </div>
+              <p className="text-[11px] leading-relaxed text-slate-500">{t(lang, 'attackClickHint')}</p>
             </div>
 
             {/* Primary Action Buttons */}
@@ -394,19 +410,19 @@ export const TerritoryInspector: React.FC<TerritoryInspectorProps> = ({
 
                   <button
                     type="button"
-                    disabled={cdSec > 0}
+                    disabled={!canClickAttack}
                     onClick={() => onAttack(meta.id)}
                     className={`w-full py-3 px-4 rounded-lg text-sm font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer ${
-                      cdSec > 0
-                        ? 'bg-slate-800 text-slate-500 cursor-not-allowed'
-                        : 'bg-amber-500 text-slate-950 hover:bg-amber-400'
+                      canClickAttack
+                        ? 'bg-amber-500 text-slate-950 hover:bg-amber-400'
+                        : 'bg-slate-800 text-slate-500 cursor-not-allowed'
                     }`}
                   >
                     <Swords className="w-4 h-4" />
                     <span>
-                      {cdSec > 0
-                        ? `${t(lang, 'attackCooldown')} (${cdSec}s)`
-                        : t(lang, 'attackRegion')}
+                      {attackCharges > 0
+                        ? `${t(lang, 'attackRegion')} (${attackCharges})`
+                        : `${t(lang, 'attackCooldown')} (${chargeRegenSec}s)`}
                     </span>
                   </button>
 
@@ -506,18 +522,18 @@ export const TerritoryInspector: React.FC<TerritoryInspectorProps> = ({
               <div className="space-y-2.5">
                 <button
                   type="button"
-                  disabled={cdSec > 0}
+                  disabled={reinforceCdSec > 0}
                   onClick={() => onReinforce(meta.id)}
                   className={`w-full py-3 px-4 rounded-lg text-sm font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer ${
-                    cdSec > 0
+                    reinforceCdSec > 0
                       ? 'bg-slate-800 text-slate-500 cursor-not-allowed'
                       : 'bg-blue-600 text-white hover:bg-blue-500'
                   }`}
                 >
                   <Shield className="w-4 h-4" />
                   <span>
-                    {cdSec > 0
-                      ? `${t(lang, 'attackCooldown')} (${cdSec}s)`
+                    {reinforceCdSec > 0
+                      ? `${t(lang, 'reinforceRegion')} (${reinforceCdSec}s)`
                       : t(lang, 'reinforceRegion')}
                   </span>
                 </button>

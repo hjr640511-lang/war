@@ -141,6 +141,46 @@ export function computePlayerCombatPower(player: PlayerProfile): number {
   );
 }
 
+export const ATTACK_CHARGE_MAX = 8;
+export const ATTACK_CHARGE_REGEN_MS = 3000;
+export const ATTACK_CLICK_SUPPLY_COST = 4;
+export const ATTACK_CLICK_GOLD = 4;
+
+export function readAttackCharges(player: PlayerProfile): number {
+  const raw = player.attackCharges;
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return ATTACK_CHARGE_MAX;
+  return Math.max(0, Math.min(ATTACK_CHARGE_MAX, Math.floor(raw)));
+}
+
+export function applyAttackChargeRegen(player: PlayerProfile, now: number): PlayerProfile {
+  let charges = readAttackCharges(player);
+  let nextAt = player.attackCooldownUntil || 0;
+  if (charges >= ATTACK_CHARGE_MAX) {
+    if (player.attackCharges === ATTACK_CHARGE_MAX && nextAt === 0) return player;
+    return { ...player, attackCharges: ATTACK_CHARGE_MAX, attackCooldownUntil: 0 };
+  }
+  if (nextAt <= 0) nextAt = now + ATTACK_CHARGE_REGEN_MS;
+  while (charges < ATTACK_CHARGE_MAX && now >= nextAt) {
+    charges += 1;
+    nextAt += ATTACK_CHARGE_REGEN_MS;
+  }
+  if (charges >= ATTACK_CHARGE_MAX) nextAt = 0;
+  if (charges === player.attackCharges && nextAt === player.attackCooldownUntil) return player;
+  return { ...player, attackCharges: charges, attackCooldownUntil: nextAt };
+}
+
+export function spendAttackCharge(player: PlayerProfile, now: number): PlayerProfile | null {
+  const ready = applyAttackChargeRegen(player, now);
+  const charges = readAttackCharges(ready);
+  if (charges <= 0) return null;
+  const nextAt = ready.attackCooldownUntil > now ? ready.attackCooldownUntil : now + ATTACK_CHARGE_REGEN_MS;
+  return {
+    ...ready,
+    attackCharges: charges - 1,
+    attackCooldownUntil: nextAt,
+  };
+}
+
 export function computeAttackDamage(
   player: PlayerProfile,
   target: TerritoryState,
@@ -166,6 +206,19 @@ export function computeAttackDamage(
     damage: finalDamage,
     homelandBonus,
     supplyCost: 35,
+  };
+}
+
+export function computeClickDamage(
+  player: PlayerProfile,
+  target: TerritoryState,
+  foundryBonus: number
+): { damage: number; homelandBonus: boolean; supplyCost: number } {
+  const strike = computeAttackDamage(player, target, foundryBonus);
+  return {
+    damage: Math.max(4, Math.round(strike.damage / 10)),
+    homelandBonus: strike.homelandBonus,
+    supplyCost: ATTACK_CLICK_SUPPLY_COST,
   };
 }
 

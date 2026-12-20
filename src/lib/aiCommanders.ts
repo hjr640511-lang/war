@@ -1,4 +1,4 @@
-import { computeAttackDamage, computePlayerCombatPower } from '../data/gameConfig';
+import { computeClickDamage, computePlayerCombatPower } from '../data/gameConfig';
 import {
   getAttackEligibility,
   isTerritoryUnlocked,
@@ -221,8 +221,8 @@ export function runAiWave(
     const meta = TERRITORY_META_MAP[chosen.id];
     if (!target || !meta) continue;
 
-    const { damage: baseDamage } = computeAttackDamage(actor, target, 0);
-    const damage = Math.max(22, Math.round(baseDamage * (0.9 + Math.random() * 0.18)));
+    const { damage: baseDamage } = computeClickDamage(actor, target, 0);
+    const damage = Math.max(4, Math.round(baseDamage * (0.9 + Math.random() * 0.18)));
     const nextHp = Math.max(0, target.controlHp - damage);
     const captured = nextHp <= 0;
     const actorName = aiDisplayName(actor.uid, lang, actor.displayName);
