@@ -8,7 +8,6 @@ import {
   getDocs,
   limit,
   onSnapshot,
-  orderBy,
   query,
   runTransaction,
   serverTimestamp,
@@ -308,7 +307,8 @@ export default function App() {
   const [factionMessages, setFactionMessages] = useState<ChatMessage[]>([]);
   const [allianceMessages, setAllianceMessages] = useState<ChatMessage[]>([]);
   const [chatSending, setChatSending] = useState(false);
-  const [chatLoadFailed, setChatLoadFailed] = useState(false);
+  const [factionChatFailed, setFactionChatFailed] = useState(false);
+  const [allianceChatFailed, setAllianceChatFailed] = useState(false);
   const lastChatSentAtRef = useRef(0);
   const [muted, setMuted] = useState(false);
 
@@ -603,25 +603,25 @@ export default function App() {
   useEffect(() => {
     if (!authReady || !authUser || needsSetup) {
       setFactionMessages([]);
+      setFactionChatFailed(false);
       return;
     }
     const unsub = onSnapshot(
       query(
         collection(db, 'faction_chats', player.faction, 'messages'),
         where('visibility', '==', 'public'),
-        orderBy('createdAt', 'desc'),
-        limit(60)
+        limit(80)
       ),
       (snap) => {
         const list: ChatMessage[] = [];
         snap.forEach((d) => list.push(d.data() as ChatMessage));
         list.sort((a, b) => readTimeMs(a.createdAt) - readTimeMs(b.createdAt));
-        setFactionMessages(list);
-        setChatLoadFailed(false);
+        setFactionMessages(list.slice(-60));
+        setFactionChatFailed(false);
       },
       (err) => {
         console.warn('Faction chat listener warning:', err.message);
-        setChatLoadFailed(true);
+        setFactionChatFailed(true);
       }
     );
     return unsub;
@@ -630,25 +630,25 @@ export default function App() {
   useEffect(() => {
     if (!authReady || !authUser || needsSetup || !player.allianceId) {
       setAllianceMessages([]);
+      setAllianceChatFailed(false);
       return;
     }
     const unsub = onSnapshot(
       query(
         collection(db, 'alliance_chats', player.allianceId, 'messages'),
         where('visibility', '==', 'public'),
-        orderBy('createdAt', 'desc'),
-        limit(60)
+        limit(80)
       ),
       (snap) => {
         const list: ChatMessage[] = [];
         snap.forEach((d) => list.push(d.data() as ChatMessage));
         list.sort((a, b) => readTimeMs(a.createdAt) - readTimeMs(b.createdAt));
-        setAllianceMessages(list);
-        setChatLoadFailed(false);
+        setAllianceMessages(list.slice(-60));
+        setAllianceChatFailed(false);
       },
       (err) => {
         console.warn('Alliance chat listener warning:', err.message);
-        setChatLoadFailed(true);
+        setAllianceChatFailed(true);
       }
     );
     return unsub;
@@ -2560,6 +2560,14 @@ export default function App() {
             {player.faction === 'TW' ? t(lang, 'factionTWShort') : t(lang, 'factionCNShort')}
           </span>
           <span className="text-slate-700" aria-hidden="true">|</span>
+          <button
+            type="button"
+            onClick={() => setActiveTab('chat')}
+            className="px-2.5 py-1 rounded-md bg-amber-500 text-slate-950 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+          >
+            <MessageSquare className="w-3.5 h-3.5" />
+            {t(lang, 'navChat')}
+          </button>
           <span className="text-amber-300">
             {t(lang, 'gold')} <strong>{Math.floor(player.gold).toLocaleString()}</strong>
             <span className="text-slate-500 ml-1">+{rates.goldPerMin}</span>
@@ -2732,7 +2740,7 @@ export default function App() {
               factionMessages={factionMessages}
               allianceMessages={allianceMessages}
               sending={chatSending}
-              loadFailed={chatLoadFailed}
+              loadFailed={chatChannel === 'alliance' ? allianceChatFailed : factionChatFailed}
               onChangeChannel={setChatChannel}
               onSend={(text) => {
                 void handleSendChat(text);
@@ -2801,7 +2809,7 @@ export default function App() {
               }`}
             >
               <Icon className="w-4 h-4" />
-              <span className="truncate">{item.label}</span>
+              <span className="truncate">{item.id === 'chat' ? (lang === 'zh-TW' ? '傳訊' : '传讯') : item.label}</span>
             </button>
           );
         })}
