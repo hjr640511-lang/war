@@ -2,6 +2,7 @@ import React from 'react';
 import { Compass, LogIn } from 'lucide-react';
 import { ASSETS } from '../data/gameConfig';
 import { t } from '../data/i18n';
+import { isLineBrowser, lineExternalBrowserUrl, openGameOutsideLine } from '../lib/lineBrowser';
 import type { Lang } from '../types/game';
 
 interface SyncGateModalProps {
@@ -22,6 +23,18 @@ export const SyncGateModal: React.FC<SyncGateModalProps> = ({
   onOpenGuide,
 }) => {
   const [imgErr, setImgErr] = React.useState(false);
+  const [copied, setCopied] = React.useState(false);
+  const lineBrowser = isLineBrowser();
+  const externalUrl = typeof window === 'undefined' ? '' : lineExternalBrowserUrl();
+
+  const copyExternalUrl = async () => {
+    try {
+      await navigator.clipboard.writeText(externalUrl);
+      setCopied(true);
+    } catch {
+      setCopied(false);
+    }
+  };
 
   return (
     <div className="fixed inset-0 z-50 bg-[#070E18]/94 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto">
@@ -87,23 +100,54 @@ export const SyncGateModal: React.FC<SyncGateModalProps> = ({
           </p>
         </div>
 
-        <button
-          type="button"
-          disabled={checking}
-          onClick={onSignInGoogle}
-          className={`w-full py-3 px-5 rounded-lg text-sm font-semibold transition-colors inline-flex items-center justify-center gap-2 ${
-            checking
-              ? 'bg-slate-800 text-slate-500 cursor-not-allowed'
-              : 'bg-amber-500 text-slate-950 hover:bg-amber-400 cursor-pointer'
-          }`}
-        >
-          <LogIn className="w-4 h-4" />
-          {checking
-            ? lang === 'zh-TW'
-              ? '正在確認同步狀態…'
-              : '正在确认同步状态…'
-            : t(lang, 'signIn')}
-        </button>
+        {lineBrowser ? (
+          <div className="space-y-3">
+            <p className="text-sm text-amber-100 leading-relaxed">
+              {lang === 'zh-TW'
+                ? 'LINE 裡無法完成 Google 同步。選帳號時畫面會空白。請改用 Chrome 或 Safari 開啟這個頁面，再登入。'
+                : 'LINE 里无法完成 Google 同步。选账号时画面会空白。请改用 Chrome 或 Safari 打开这个页面，再登录。'}
+            </p>
+            <button
+              type="button"
+              onClick={openGameOutsideLine}
+              className="w-full py-3 px-5 rounded-lg text-sm font-semibold bg-amber-500 text-slate-950 hover:bg-amber-400 cursor-pointer"
+            >
+              {lang === 'zh-TW' ? '用瀏覽器開啟' : '用浏览器打开'}
+            </button>
+            <button
+              type="button"
+              onClick={() => void copyExternalUrl()}
+              className="w-full py-2.5 px-5 rounded-lg text-sm font-semibold bg-slate-800 text-slate-100 hover:bg-slate-700 cursor-pointer"
+            >
+              {copied
+                ? lang === 'zh-TW'
+                  ? '已複製網址'
+                  : '已复制网址'
+                : lang === 'zh-TW'
+                  ? '複製網址'
+                  : '复制网址'}
+            </button>
+            <p className="text-xs text-slate-400 break-all">{externalUrl}</p>
+          </div>
+        ) : (
+          <button
+            type="button"
+            disabled={checking}
+            onClick={onSignInGoogle}
+            className={`w-full py-3 px-5 rounded-lg text-sm font-semibold transition-colors inline-flex items-center justify-center gap-2 ${
+              checking
+                ? 'bg-slate-800 text-slate-500 cursor-not-allowed'
+                : 'bg-amber-500 text-slate-950 hover:bg-amber-400 cursor-pointer'
+            }`}
+          >
+            <LogIn className="w-4 h-4" />
+            {checking
+              ? lang === 'zh-TW'
+                ? '正在確認同步狀態…'
+                : '正在确认同步状态…'
+              : t(lang, 'signIn')}
+          </button>
+        )}
 
         <button
           type="button"
