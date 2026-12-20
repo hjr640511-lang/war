@@ -33,6 +33,7 @@ import {
 } from 'lucide-react';
 import { AlliancePanel } from './components/AlliancePanel';
 import { ChatPanel } from './components/ChatPanel';
+import { PlaguePanel } from './components/PlaguePanel';
 import { FactionSetupModal } from './components/FactionSetupModal';
 import { SyncGateModal } from './components/SyncGateModal';
 import { LeaderboardPanel } from './components/LeaderboardPanel';
@@ -56,6 +57,15 @@ import {
   type RechargePack,
 } from './data/gameConfig';
 import { t } from './data/i18n';
+import {
+  PLAGUE_HIT_CAP,
+  PLAGUE_HIT_SUPPLY,
+  PLAGUE_INFECTION_FLOOR,
+  plagueHitReward,
+  plagueWindow,
+  readPlagueHits,
+  writePlagueHits,
+} from './lib/plagueEvent';
 import {
   createDefaultTerritoryState,
   getAttackEligibility,
@@ -303,6 +313,11 @@ export default function App() {
     return saved === 'zh-CN' ? 'zh-CN' : 'zh-TW';
   });
   const [activeTab, setActiveTab] = useState<ActiveTab>('map');
+  const [plagueOpen, setPlagueOpen] = useState(false);
+  const [plagueHits, setPlagueHits] = useState(0);
+  const [plagueReward, setPlagueReward] = useState('');
+  const plagueOpenedIdRef = useRef('');
+  const plagueHitAtRef = useRef(0);
   const [chatChannel, setChatChannel] = useState<ChatChannel>('faction');
   const [factionMessages, setFactionMessages] = useState<ChatMessage[]>([]);
   const [allianceMessages, setAllianceMessages] = useState<ChatMessage[]>([]);
@@ -954,6 +969,57 @@ export default function App() {
     };
   }, [authReady, authUser, needsSetup, syncPlayerToCloud]);
 
+  const plague = plagueWindow(nowMs);
+
+  useEffect(() => {
+    if (!plague.active) {
+      setPlagueOpen(false);
+      return;
+    }
+    setPlagueHits(readPlagueHits(plague.id));
+    if (plagueOpenedIdRef.current !== plague.id && authUser && !needsSetup) {
+      plagueOpenedIdRef.current = plague.id;
+      setPlagueOpen(true);
+      setPlagueReward('');
+    }
+  }, [plague.active, plague.id, authUser, needsSetup]);
+
+  const handlePlagueHit = () => {
+    const now = Date.now();
+    const windowNow = plagueWindow(now);
+    if (!windowNow.active) return;
+    if (now - plagueHitAtRef.current < 350) return;
+    const currentHits = readPlagueHits(windowNow.id);
+    if (currentHits >= PLAGUE_HIT_CAP) {
+      showToast(lang === 'zh-TW' ? '這波異形已打滿' : '这波异形已打满', 'warn');
+      return;
+    }
+    const currentPlayer = playerRef.current;
+    if (currentPlayer.supply < PLAGUE_HIT_SUPPLY) {
+      showToast(t(lang, 'toastNotEnoughRes'), 'warn');
+      return;
+    }
+    plagueHitAtRef.current = now;
+    const nextHits = currentHits + 1;
+    const reward = plagueHitReward(nextHits);
+    const nextPlayer: PlayerProfile = {
+      ...currentPlayer,
+      supply: Math.max(0, currentPlayer.supply - PLAGUE_HIT_SUPPLY) + reward.supply,
+      gold: currentPlayer.gold + reward.gold,
+      steel: currentPlayer.steel + reward.steel,
+    };
+    writePlagueHits(windowNow.id, nextHits);
+    playerRef.current = nextPlayer;
+    setPlayer(nextPlayer);
+    setPlagueHits(nextHits);
+    setPlagueReward(
+      lang === 'zh-TW'
+        ? `第 ${nextHits} 次打擊：軍費 +${reward.gold}、鋼鐵 +${reward.steel}、糧餉 +${reward.supply}`
+        : `第 ${nextHits} 次打击：军费 +${reward.gold}、钢铁 +${reward.steel}、粮饷 +${reward.supply}`
+    );
+    void syncPlayerToCloud(nextPlayer);
+  };
+
   // Helper: sync territory document (creates if sparse overlay doesn't exist yet, else updates action-scoped keys)
   const syncTerritoryToCloud = useCallback(
     async (
@@ -1054,6 +1120,40 @@ export default function App() {
     },
     [authUser, showToast]
   );
+
+  // During a shared plague window, one signed-in commander lowers control on infected regions.
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      const windowNow = plagueWindow(Date.now());
+      if (!windowNow.active) return;
+      if (!authUserRef.current || needsSetupRef.current || !playersReadyRef.current || !sessionHeldRef.current) return;
+      const uid = authUserRef.current.uid;
+      const leaderUid = [uid, ...allPlayersRef.current.map((item) => item.uid)].sort()[0];
+      if (leaderUid !== uid) return;
+
+      const current = territoriesRef.current;
+      const ids = Object.keys(current).sort();
+      if (ids.length === 0) return;
+      const next = { ...current };
+      const touched: TerritoryState[] = [];
+      const start = Math.floor(Date.now() / 5000) % ids.length;
+      for (let i = 0; i < Math.min(4, ids.length); i += 1) {
+        const state = current[ids[(start + i) % ids.length]];
+        const floor = Math.max(1, Math.round(state.maxHp * PLAGUE_INFECTION_FLOOR));
+        if (state.controlHp <= floor) continue;
+        const damaged = { ...state, controlHp: Math.max(floor, state.controlHp - 3) };
+        next[state.id] = damaged;
+        touched.push(damaged);
+      }
+      if (touched.length === 0) return;
+      territoriesRef.current = next;
+      setTerritories(next);
+      for (const territory of touched) {
+        void syncTerritoryToCloud(territory, 'combat');
+      }
+    }, 5000);
+    return () => window.clearInterval(timer);
+  }, [syncTerritoryToCloud]);
 
   // Helper: append battle report locally and to Firestore
   const pushBattleReport = useCallback(
@@ -2640,6 +2740,17 @@ export default function App() {
           <div className="w-full h-full flex flex-col lg:flex-row">
             {/* Map Canvas */}
             <div className="flex-1 min-h-0 relative">
+              {plague.active && (
+                <div className="absolute top-2 left-1/2 -translate-x-1/2 z-30 px-3">
+                  <button
+                    type="button"
+                    onClick={() => setPlagueOpen(true)}
+                    className="px-3 py-1.5 rounded-lg bg-rose-700 text-white text-xs font-semibold shadow-lg cursor-pointer whitespace-nowrap"
+                  >
+                    {t(lang, 'plagueSky')} · {t(lang, 'plagueOpen')} · {Math.ceil(plague.remainingMs / 1000)}s
+                  </button>
+                </div>
+              )}
               <StraitMap
                 lang={lang}
                 playerFaction={player.faction}
@@ -2825,6 +2936,18 @@ export default function App() {
               ? '中國陣營已控制全部行政區'
               : '中国阵营已控制全部行政区'}
         </div>
+      )}
+
+      {plagueOpen && plague.active && (
+        <PlaguePanel
+          lang={lang}
+          remainingSec={Math.ceil(plague.remainingMs / 1000)}
+          infection={plague.infection}
+          hits={plagueHits}
+          lastReward={plagueReward}
+          onHit={handlePlagueHit}
+          onClose={() => setPlagueOpen(false)}
+        />
       )}
 
       {(!authReady || !authUser || sessionChecking) && (
