@@ -75,8 +75,6 @@ export const LeaderboardPanel: React.FC<LeaderboardPanelProps> = ({
             {lang === 'zh-TW'
               ? '依據指揮官兵力規模、特殊部隊、攻城佔領紀錄與聯盟總戰力即時排名。'
               : '依据指挥官兵力规模、特殊部队、攻城占领记录与联盟总战力实时排名。'}
-            {' '}
-            {t(lang, 'leaderboardAiHint')}
           </p>
         </div>
 
