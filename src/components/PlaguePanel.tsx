@@ -1,35 +1,40 @@
 import React from 'react';
 import { Biohazard, X } from 'lucide-react';
 import type { Lang } from '../types/game';
-import { PLAGUE_HIT_CAP, PLAGUE_HIT_SUPPLY } from '../lib/plagueEvent';
+import { PLAGUE_HIT_DAMAGE, PLAGUE_HIT_SUPPLY } from '../lib/plagueEvent';
+
+const ALIEN_IMAGE = `${import.meta.env.BASE_URL}src/assets/images/plague_giant_alien.jpg`;
 
 interface PlaguePanelProps {
   lang: Lang;
   remainingLabel: string;
   infection: number;
   hits: number;
+  hp: number;
+  maxHp: number;
   lastReward: string;
   onHit: () => void;
   onClose: () => void;
 }
-
-const ALIENS = [0, 1, 2, 3, 4, 5, 6, 7];
 
 export const PlaguePanel: React.FC<PlaguePanelProps> = ({
   lang,
   remainingLabel,
   infection,
   hits,
+  hp,
+  maxHp,
   lastReward,
   onHit,
   onClose,
 }) => {
   const zh = lang === 'zh-TW';
   const infectionPct = Math.round(infection * 100);
+  const hpPct = Math.max(0, Math.round((hp / maxHp) * 100));
 
   return (
     <div className="fixed inset-0 z-[55] bg-[#14080c]/94 backdrop-blur-md flex items-end sm:items-center justify-center p-0 sm:p-4">
-      <div className="w-full sm:max-w-2xl h-[92vh] sm:h-auto sm:max-h-[88vh] bg-[#1A1014] border border-rose-900/70 sm:rounded-2xl rounded-t-2xl flex flex-col overflow-hidden">
+      <div className="w-full sm:max-w-3xl h-[92vh] sm:h-auto sm:max-h-[92vh] bg-[#1A1014] border border-rose-900/70 sm:rounded-2xl rounded-t-2xl flex flex-col overflow-hidden">
         <div className="shrink-0 px-4 sm:px-6 py-4 border-b border-rose-900/60 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2 min-w-0">
             <Biohazard className="w-4 h-4 text-rose-300 shrink-0" />
@@ -50,8 +55,8 @@ export const PlaguePanel: React.FC<PlaguePanelProps> = ({
         <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-4 space-y-4">
           <p className="text-sm text-rose-100 leading-relaxed">
             {zh
-              ? '瘟疫在假日同時籠罩兩岸，當天都可以迎擊異形。人類正在被感染，行政區控制度會下降。點擊異形可以奪回物資，打得越多，獲得越多。'
-              : '瘟疫在假日同时笼罩两岸，当天都可以迎击异形。人类正在被感染，行政区控制度会下降。点击异形可以夺回物资，打得越多，获得越多。'}
+              ? '瘟疫在假日同時籠罩兩岸。這隻巨大異形有固定血量，每次打擊都會扣血。血量打光後，各地控制度會全部恢復正常。'
+              : '瘟疫在假日同时笼罩两岸。这只巨大异形有固定血量，每次打击都会扣血。血量打光后，各地控制度会全部恢复正常。'}
           </p>
 
           <div className="grid grid-cols-3 gap-2 text-center">
@@ -64,38 +69,41 @@ export const PlaguePanel: React.FC<PlaguePanelProps> = ({
               <div className="text-sm font-semibold text-white">{infectionPct}%</div>
             </div>
             <div className="rounded-lg bg-[#24151a] border border-rose-900/50 px-2 py-2">
-              <div className="text-[11px] text-rose-200">{zh ? '已打擊' : '已打击'}</div>
+              <div className="text-[11px] text-rose-200">{zh ? '異形血量' : '异形血量'}</div>
               <div className="text-sm font-semibold text-white">
-                {hits}/{PLAGUE_HIT_CAP}
+                {hp}/{maxHp}
               </div>
             </div>
           </div>
 
           <div className="h-2 rounded-full bg-slate-800 overflow-hidden">
-            <div className="h-full bg-rose-500" style={{ width: `${infectionPct}%` }} />
+            <div className="h-full bg-rose-500" style={{ width: `${hpPct}%` }} />
           </div>
 
           <p className="text-xs text-slate-400">
             {zh
-              ? `每次打擊消耗 ${PLAGUE_HIT_SUPPLY} 糧餉。每滿 5 次，軍費獎勵再提高。`
-              : `每次打击消耗 ${PLAGUE_HIT_SUPPLY} 粮饷。每满 5 次，军费奖励再提高。`}
+              ? `每次打擊消耗 ${PLAGUE_HIT_SUPPLY} 糧餉，並造成 ${PLAGUE_HIT_DAMAGE} 傷害。已打擊 ${hits} 次。人類感染 ${infectionPct}%。`
+              : `每次打击消耗 ${PLAGUE_HIT_SUPPLY} 粮饷，并造成 ${PLAGUE_HIT_DAMAGE} 伤害。已打击 ${hits} 次。人类感染 ${infectionPct}%。`}
           </p>
 
-          <div className="grid grid-cols-4 gap-2">
-            {ALIENS.map((id) => (
-              <button
-                key={id}
-                type="button"
-                onClick={onHit}
-                disabled={hits >= PLAGUE_HIT_CAP}
-                className="aspect-square rounded-xl bg-[#2A161C] border border-rose-800/70 text-rose-100 text-xs font-semibold cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
-              >
-                {zh ? '異形' : '异形'}
-              </button>
-            ))}
-          </div>
-
           {lastReward && <p className="text-sm text-amber-200">{lastReward}</p>}
+
+          <button
+            type="button"
+            onClick={onHit}
+            disabled={hp <= 0}
+            aria-label={zh ? '異形' : '异形'}
+            className="relative block w-full overflow-hidden rounded-2xl border border-rose-800/70 bg-[#12080b] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+          >
+            <img
+              src={ALIEN_IMAGE}
+              alt={zh ? '巨大異形' : '巨大异形'}
+              className="block w-full max-h-[62vh] object-contain object-center bg-[#12080b]"
+            />
+            <span className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/80 to-transparent px-4 py-3 text-sm font-semibold text-rose-50">
+              {zh ? '點擊巨大異形' : '点击巨大异形'}
+            </span>
+          </button>
         </div>
       </div>
     </div>

@@ -58,13 +58,17 @@ import {
 } from './data/gameConfig';
 import { t } from './data/i18n';
 import {
-  PLAGUE_HIT_CAP,
+  PLAGUE_ALIEN_HP,
+  PLAGUE_HIT_DAMAGE,
   PLAGUE_HIT_SUPPLY,
   PLAGUE_INFECTION_FLOOR,
   formatPlagueRemain,
+  msUntilNextHoliday,
   plagueHitReward,
   plagueWindow,
+  readLocalPlagueBoss,
   readPlagueHits,
+  writeLocalPlagueBoss,
   writePlagueHits,
 } from './lib/plagueEvent';
 import {
@@ -317,8 +321,13 @@ export default function App() {
   const [plagueOpen, setPlagueOpen] = useState(false);
   const [plagueHits, setPlagueHits] = useState(0);
   const [plagueReward, setPlagueReward] = useState('');
+  const [plagueHp, setPlagueHp] = useState(PLAGUE_ALIEN_HP);
+  const [plagueDefeated, setPlagueDefeated] = useState(false);
   const plagueOpenedIdRef = useRef('');
   const plagueHitAtRef = useRef(0);
+  const plagueDefeatedRef = useRef(false);
+  const plagueRestoredIdRef = useRef('');
+  const plagueCloudDeniedRef = useRef(false);
   const [chatChannel, setChatChannel] = useState<ChatChannel>('faction');
   const [factionMessages, setFactionMessages] = useState<ChatMessage[]>([]);
   const [allianceMessages, setAllianceMessages] = useState<ChatMessage[]>([]);
@@ -971,9 +980,37 @@ export default function App() {
   }, [authReady, authUser, needsSetup, syncPlayerToCloud]);
 
   const plague = plagueWindow(nowMs);
+  const plagueFighting = plague.active && !plagueDefeated;
+  plagueDefeatedRef.current = plagueDefeated;
 
   useEffect(() => {
-    if (!plague.active) {
+    const local = readLocalPlagueBoss(plague.id);
+    setPlagueHp(local.hp);
+    setPlagueDefeated(local.defeated);
+    plagueCloudDeniedRef.current = false;
+    if (!plague.active || !authUser) return;
+    const ref = doc(db, 'plague_boss', plague.id);
+    const unsub = onSnapshot(
+      ref,
+      (snap) => {
+        if (!snap.exists()) return;
+        const data = snap.data() as { hp?: number; defeated?: boolean };
+        if (typeof data.hp !== 'number') return;
+        const hp = Math.max(0, Math.min(PLAGUE_ALIEN_HP, Math.floor(data.hp)));
+        const defeated = data.defeated === true || hp <= 0;
+        setPlagueHp(hp);
+        setPlagueDefeated(defeated);
+        writeLocalPlagueBoss({ eventId: plague.id, hp, defeated });
+      },
+      () => {
+        plagueCloudDeniedRef.current = true;
+      }
+    );
+    return unsub;
+  }, [authUser, plague.active, plague.id]);
+
+  useEffect(() => {
+    if (!plagueFighting) {
       setPlagueOpen(false);
       return;
     }
@@ -983,25 +1020,71 @@ export default function App() {
       setPlagueOpen(true);
       setPlagueReward('');
     }
-  }, [plague.active, plague.id, authUser, needsSetup]);
+  }, [plagueFighting, plague.id, authUser, needsSetup]);
+
+  const applyPlagueDamage = async (eventId: string): Promise<{ hp: number; defeated: boolean } | null> => {
+    if (authUser && sessionHeldRef.current && !plagueCloudDeniedRef.current) {
+      try {
+        const ref = doc(db, 'plague_boss', eventId);
+        const result = await runTransaction(db, async (tx) => {
+          const snap = await tx.get(ref);
+          if (!snap.exists()) {
+            const hp = PLAGUE_ALIEN_HP - PLAGUE_HIT_DAMAGE;
+            tx.set(ref, {
+              eventId,
+              hp,
+              maxHp: PLAGUE_ALIEN_HP,
+              defeated: false,
+              visibility: 'public',
+              updatedAt: serverTimestamp(),
+            });
+            return { hp, defeated: false };
+          }
+          const data = snap.data() as { hp?: number; defeated?: boolean };
+          const currentHp = typeof data.hp === 'number' ? Math.floor(data.hp) : PLAGUE_ALIEN_HP;
+          if (data.defeated === true || currentHp <= 0) return null;
+          const hp = Math.max(0, currentHp - PLAGUE_HIT_DAMAGE);
+          const defeated = hp <= 0;
+          tx.update(ref, {
+            hp,
+            defeated,
+            updatedAt: serverTimestamp(),
+          });
+          return { hp, defeated };
+        });
+        if (result) writeLocalPlagueBoss({ eventId, hp: result.hp, defeated: result.defeated });
+        return result;
+      } catch {
+        plagueCloudDeniedRef.current = true;
+      }
+    }
+    const local = readLocalPlagueBoss(eventId);
+    if (local.defeated) return null;
+    const hp = Math.max(0, local.hp - PLAGUE_HIT_DAMAGE);
+    const next = { eventId, hp, defeated: hp <= 0 };
+    writeLocalPlagueBoss(next);
+    return next;
+  };
 
   const handlePlagueHit = () => {
     const now = Date.now();
     const windowNow = plagueWindow(now);
-    if (!windowNow.active) return;
+    if (!windowNow.active || plagueDefeatedRef.current) return;
     if (now - plagueHitAtRef.current < 350) return;
-    const currentHits = readPlagueHits(windowNow.id);
-    if (currentHits >= PLAGUE_HIT_CAP) {
-      showToast(lang === 'zh-TW' ? '這波異形已打滿' : '这波异形已打满', 'warn');
-      return;
-    }
     const currentPlayer = playerRef.current;
     if (currentPlayer.supply < PLAGUE_HIT_SUPPLY) {
       showToast(t(lang, 'toastNotEnoughRes'), 'warn');
       return;
     }
     plagueHitAtRef.current = now;
-    const nextHits = currentHits + 1;
+    void (async () => {
+      const damaged = await applyPlagueDamage(windowNow.id);
+      if (!damaged) {
+        showToast(lang === 'zh-TW' ? '異形已被擊退' : '异形已被击退', 'warn');
+        return;
+      }
+      const currentHits = readPlagueHits(windowNow.id);
+      const nextHits = currentHits + 1;
     const reward = plagueHitReward(nextHits);
     const nextPlayer: PlayerProfile = {
       ...currentPlayer,
@@ -1013,12 +1096,18 @@ export default function App() {
     playerRef.current = nextPlayer;
     setPlayer(nextPlayer);
     setPlagueHits(nextHits);
-    setPlagueReward(
-      lang === 'zh-TW'
-        ? `第 ${nextHits} 次打擊：軍費 +${reward.gold}、鋼鐵 +${reward.steel}、糧餉 +${reward.supply}`
-        : `第 ${nextHits} 次打击：军费 +${reward.gold}、钢铁 +${reward.steel}、粮饷 +${reward.supply}`
-    );
-    void syncPlayerToCloud(nextPlayer);
+      setPlagueHp(damaged.hp);
+      setPlagueDefeated(damaged.defeated);
+      setPlagueReward(
+        lang === 'zh-TW'
+          ? `第 ${nextHits} 次打擊：異形血量 ${damaged.hp}/${PLAGUE_ALIEN_HP}，軍費 +${reward.gold}、鋼鐵 +${reward.steel}、糧餉 +${reward.supply}`
+          : `第 ${nextHits} 次打击：异形血量 ${damaged.hp}/${PLAGUE_ALIEN_HP}，军费 +${reward.gold}、钢铁 +${reward.steel}、粮饷 +${reward.supply}`
+      );
+      void syncPlayerToCloud(nextPlayer);
+      if (damaged.defeated) {
+        showToast(lang === 'zh-TW' ? '異形已被擊退，各地控制度恢復正常' : '异形已被击退，各地控制度恢复正常', 'success');
+      }
+    })();
   };
 
   // Helper: sync territory document (creates if sparse overlay doesn't exist yet, else updates action-scoped keys)
@@ -1122,11 +1211,37 @@ export default function App() {
     [authUser, showToast]
   );
 
+  const restoreWorldAfterPlague = useCallback(() => {
+    if (!plague.active || plagueRestoredIdRef.current === plague.id) return;
+    plagueRestoredIdRef.current = plague.id;
+    const current = territoriesRef.current;
+    const next = { ...current };
+    const touched: TerritoryState[] = [];
+    for (const state of Object.values(current)) {
+      if (state.controlHp >= state.maxHp) continue;
+      const restored = { ...state, controlHp: state.maxHp };
+      next[state.id] = restored;
+      touched.push(restored);
+    }
+    if (touched.length === 0) return;
+    territoriesRef.current = next;
+    setTerritories(next);
+    for (const territory of touched) {
+      void syncTerritoryToCloud(territory, 'combat');
+    }
+  }, [plague.active, plague.id, syncTerritoryToCloud]);
+
+  useEffect(() => {
+    if (!plagueDefeated) return;
+    setPlagueOpen(false);
+    restoreWorldAfterPlague();
+  }, [plagueDefeated, restoreWorldAfterPlague]);
+
   // During a shared plague window, one signed-in commander lowers control on infected regions.
   useEffect(() => {
     const timer = window.setInterval(() => {
       const windowNow = plagueWindow(Date.now());
-      if (!windowNow.active) return;
+      if (!windowNow.active || plagueDefeatedRef.current) return;
       if (!authUserRef.current || needsSetupRef.current || !playersReadyRef.current || !sessionHeldRef.current) return;
       const uid = authUserRef.current.uid;
       const leaderUid = [uid, ...allPlayersRef.current.map((item) => item.uid)].sort()[0];
@@ -2658,7 +2773,7 @@ export default function App() {
             {player.faction === 'TW' ? t(lang, 'factionTWShort') : t(lang, 'factionCNShort')}
           </span>
           <span className="text-slate-700" aria-hidden="true">|</span>
-          {plague.active ? (
+          {plagueFighting ? (
             <button
               type="button"
               onClick={() => {
@@ -2671,7 +2786,9 @@ export default function App() {
             </button>
           ) : (
             <span className="px-2.5 py-1 rounded-md bg-[#24151a] border border-rose-900/60 text-rose-100 text-xs font-semibold whitespace-nowrap">
-              {t(lang, 'plagueNext')} · {formatPlagueRemain(plague.remainingMs, lang)}
+              {plague.active && plagueDefeated
+                ? `${lang === 'zh-TW' ? '異形已擊退' : '异形已击退'} · ${formatPlagueRemain(msUntilNextHoliday(nowMs), lang)}`
+                : `${t(lang, 'plagueNext')} · ${formatPlagueRemain(plague.remainingMs, lang)}`}
             </span>
           )}
           <button
@@ -2941,12 +3058,14 @@ export default function App() {
         </div>
       )}
 
-      {plagueOpen && plague.active && (
+      {plagueOpen && plagueFighting && (
         <PlaguePanel
           lang={lang}
           remainingLabel={formatPlagueRemain(plague.remainingMs, lang)}
           infection={plague.infection}
           hits={plagueHits}
+          hp={plagueHp}
+          maxHp={PLAGUE_ALIEN_HP}
           lastReward={plagueReward}
           onHit={handlePlagueHit}
           onClose={() => setPlagueOpen(false)}

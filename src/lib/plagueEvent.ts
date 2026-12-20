@@ -1,6 +1,8 @@
-export const PLAGUE_HIT_CAP = 30;
+export const PLAGUE_HIT_CAP = 9999;
 export const PLAGUE_HIT_SUPPLY = 2;
 export const PLAGUE_INFECTION_FLOOR = 0.5;
+export const PLAGUE_ALIEN_HP = 3000;
+export const PLAGUE_HIT_DAMAGE = 20;
 
 const TAIPEI_OFFSET_MS = 8 * 60 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -78,6 +80,10 @@ function nextHolidayStart(fromDayStart: number): number {
   return fromDayStart + 7 * DAY_MS;
 }
 
+export function msUntilNextHoliday(now: number): number {
+  return nextHolidayStart(taipeiDayStart(now)) - now;
+}
+
 export function plagueWindow(now: number): PlagueWindow {
   const todayStart = taipeiDayStart(now);
   const todayEnd = todayStart + DAY_MS;
@@ -122,6 +128,37 @@ export function plagueHitReward(hitNumber: number): { gold: number; steel: numbe
     steel: 4 + Math.floor(bonus / 2),
     supply: 3,
   };
+}
+
+const BOSS_KEY = 'strait_war_plague_boss_v1';
+
+export interface PlagueBossState {
+  eventId: string;
+  hp: number;
+  defeated: boolean;
+}
+
+export function readLocalPlagueBoss(eventId: string): PlagueBossState {
+  const fresh = { eventId, hp: PLAGUE_ALIEN_HP, defeated: false };
+  if (typeof window === 'undefined') return fresh;
+  try {
+    const raw = localStorage.getItem(BOSS_KEY);
+    if (!raw) return fresh;
+    const parsed = JSON.parse(raw) as Partial<PlagueBossState>;
+    if (parsed.eventId !== eventId || typeof parsed.hp !== 'number') return fresh;
+    const hp = Math.max(0, Math.min(PLAGUE_ALIEN_HP, Math.floor(parsed.hp)));
+    return { eventId, hp, defeated: parsed.defeated === true || hp <= 0 };
+  } catch {
+    return fresh;
+  }
+}
+
+export function writeLocalPlagueBoss(state: PlagueBossState): void {
+  try {
+    localStorage.setItem(BOSS_KEY, JSON.stringify(state));
+  } catch {
+    // ignore quota errors
+  }
 }
 
 const HIT_KEY = 'strait_war_plague_hits_v1';

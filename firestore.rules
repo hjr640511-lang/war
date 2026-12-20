@@ -586,7 +586,35 @@ service cloud.firestore {
         && playerId == request.auth.uid;
     }
 
-    // 8. Shared AI tick lease
+    // 8. Shared sky-plague boss. HP is fixed and only falls by one hit at a time.
+    match /plague_boss/{eventId} {
+      allow get: if isValidId(eventId) && (resource == null || existing().visibility == 'public');
+      allow list: if false;
+      allow create: if isVerifiedUser()
+        && isValidId(eventId)
+        && incoming().keys().hasOnly(['eventId', 'hp', 'maxHp', 'defeated', 'visibility', 'updatedAt'])
+        && incoming().eventId == eventId
+        && incoming().maxHp == 3000
+        && incoming().hp == 2980
+        && incoming().defeated == false
+        && incoming().visibility == 'public'
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(eventId)
+        && existing().defeated == false
+        && incoming().keys().hasOnly(['eventId', 'hp', 'maxHp', 'defeated', 'visibility', 'updatedAt'])
+        && incoming().eventId == existing().eventId
+        && incoming().maxHp == existing().maxHp
+        && incoming().visibility == 'public'
+        && incoming().updatedAt == request.time
+        && (
+          (incoming().hp == existing().hp - 20 && incoming().hp > 0 && incoming().defeated == false)
+          || (existing().hp == 20 && incoming().hp == 0 && incoming().defeated == true)
+        );
+      allow delete: if false;
+    }
+
+    // 9. Shared AI tick lease
     match /world_clock/{clockId} {
       allow get: if clockId == 'ai' && (resource == null || existing().visibility == 'public');
       allow list: if false;
@@ -643,7 +671,7 @@ service cloud.firestore {
         && exists(/databases/$(database)/documents/alliances/$(allianceId)/members/$(request.auth.uid));
     }
 
-    // 9. Faction chat (same-faction commanders only)
+    // 10. Faction chat (same-faction commanders only)
     match /faction_chats/{factionId}/messages/{messageId} {
       allow get: if canReadFactionChat(factionId) && (resource == null || existing().visibility == 'public');
       allow list: if canReadFactionChat(factionId) && existing().visibility == 'public';
@@ -661,7 +689,7 @@ service cloud.firestore {
       allow update, delete: if false;
     }
 
-    // 10. Alliance chat (current alliance members only)
+    // 11. Alliance chat (current alliance members only)
     match /alliance_chats/{allianceId}/messages/{messageId} {
       allow get: if canReadAllianceChat(allianceId) && (resource == null || existing().visibility == 'public');
       allow list: if canReadAllianceChat(allianceId) && existing().visibility == 'public';
