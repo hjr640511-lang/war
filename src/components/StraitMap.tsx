@@ -12,7 +12,7 @@ import {
   TERRITORIES,
   TERRITORY_META_MAP,
 } from '../data/territories';
-import type { Faction, Lang, StrikeEffect, TerritoryState } from '../types/game';
+import type { Faction, Lang, StrikeEffect, TerritoryMeta, TerritoryState } from '../types/game';
 
 interface CameraState {
   x: number;
@@ -60,6 +60,268 @@ const REGION_GEOMS = mapGeometries.regions as Record<
   { d: string; cx: number; cy: number }
 >;
 
+interface RegionGeom {
+  d: string;
+  cx: number;
+  cy: number;
+}
+
+const RegionShape = React.memo(function RegionShape({
+  meta,
+  geom,
+  state,
+  unlocked,
+  outOfRange,
+  selected,
+  hovered,
+  scale,
+  draggingRef,
+  onHover,
+  onLeave,
+  onSelect,
+}: {
+  meta: TerritoryMeta;
+  geom: RegionGeom;
+  state: TerritoryState | undefined;
+  unlocked: boolean;
+  outOfRange: boolean;
+  selected: boolean;
+  hovered: boolean;
+  scale: number;
+  draggingRef: React.MutableRefObject<{ dragging: boolean; moved: boolean }>;
+  onHover: (id: string) => void;
+  onLeave: (id: string) => void;
+  onSelect: (id: string) => void;
+}) {
+  const faction = state ? state.faction : meta.originalFaction;
+  const hpRatio = state ? Math.max(0.2, state.controlHp / Math.max(1, state.maxHp)) : 1;
+  const isDamaged = unlocked && !!(state && state.controlHp < state.maxHp);
+  const isCompactIsland = COMPACT_ISLAND_IDS.has(meta.id);
+
+  const fillId = !unlocked
+    ? 'url(#bgLandTerrain)'
+    : faction === 'TW'
+      ? selected
+        ? 'url(#twFillSelected)'
+        : hovered
+          ? 'url(#twFillHover)'
+          : 'url(#twFillBase)'
+      : selected
+        ? 'url(#cnFillSelected)'
+        : hovered
+          ? 'url(#cnFillHover)'
+          : 'url(#cnFillBase)';
+
+  const strokeColor = !unlocked
+    ? selected
+      ? '#FBBF24'
+      : hovered
+        ? '#94A3B8'
+        : '#2D425E'
+    : selected
+      ? '#FBBF24'
+      : hovered
+        ? '#F8FAFC'
+        : faction === 'TW'
+          ? '#93C5FD'
+          : '#FCA5A5';
+
+  const strokeOpacity = selected ? 1 : hovered ? 0.92 : unlocked ? 0.45 : 0.7;
+  const strokeW = (selected ? 1.9 : hovered ? 1.25 : unlocked ? 0.6 : 0.7) / Math.pow(scale, 0.78);
+  const fillOpacity = !unlocked
+    ? selected
+      ? 0.96
+      : hovered
+        ? 0.92
+        : 0.85
+    : selected
+      ? 0.96
+      : outOfRange
+        ? 0.54
+        : 0.68 + hpRatio * 0.27;
+
+  return (
+    <g
+      onMouseEnter={() => {
+        if (draggingRef.current.dragging) return;
+        onHover(meta.id);
+      }}
+      onMouseLeave={() => {
+        if (draggingRef.current.dragging) return;
+        onLeave(meta.id);
+      }}
+      onClick={(e) => {
+        e.stopPropagation();
+        if (!draggingRef.current.moved) {
+          onSelect(meta.id);
+        }
+      }}
+      className="cursor-pointer"
+      filter={selected ? 'url(#selectedGlow)' : undefined}
+    >
+      <path
+        d={geom.d}
+        fill={fillId}
+        fillOpacity={fillOpacity}
+        stroke={strokeColor}
+        strokeOpacity={strokeOpacity}
+        strokeWidth={strokeW}
+        strokeLinejoin="round"
+      />
+      {isDamaged && <path d={geom.d} fill="url(#siegeHatch)" pointerEvents="none" />}
+      {isCompactIsland && unlocked && (
+        <circle
+          cx={geom.cx}
+          cy={geom.cy}
+          r={Math.max(2.6, 8.5 / Math.pow(scale, 0.8))}
+          fill={faction === 'TW' ? '#3B82F6' : '#EF4444'}
+          fillOpacity={selected ? 0.28 : hovered ? 0.24 : 0.14}
+          stroke={selected ? '#FBBF24' : faction === 'TW' ? '#60A5FA' : '#F87171'}
+          strokeOpacity={selected ? 0.95 : 0.6}
+          strokeWidth={0.85 / Math.pow(scale, 0.75)}
+          strokeDasharray={selected ? undefined : `${2.2 / Math.sqrt(scale)} ${1.8 / Math.sqrt(scale)}`}
+        />
+      )}
+    </g>
+  );
+});
+
+const RegionLabel = React.memo(function RegionLabel({
+  meta,
+  geom,
+  state,
+  unlocked,
+  selected,
+  hovered,
+  scale,
+  lang,
+  nowMs,
+}: {
+  meta: TerritoryMeta;
+  geom: RegionGeom;
+  state: TerritoryState | undefined;
+  unlocked: boolean;
+  selected: boolean;
+  hovered: boolean;
+  scale: number;
+  lang: Lang;
+  nowMs: number;
+}) {
+  const faction = state ? state.faction : meta.originalFaction;
+  const isBuilding = unlocked && !!(state && state.buildingType && state.buildingCompletesAt > nowMs);
+  const hasGarrison = unlocked && !!(state && state.garrisonCount > 0);
+  const isTw = meta.originalFaction === 'TW';
+  const showLabel =
+    selected ||
+    hovered ||
+    (!unlocked
+      ? MAJOR_INLAND_LABEL_IDS.has(meta.id) || scale >= 1.45
+      : isTw
+        ? scale >= 3.8 ||
+          meta.id === 'tw_taipei' ||
+          meta.id === 'tw_taichung' ||
+          meta.id === 'tw_kaohsiung' ||
+          meta.id === 'tw_hualien' ||
+          (scale >= 2.2 &&
+            (meta.id === 'tw_kinmen' ||
+              meta.id === 'tw_penghu' ||
+              meta.id === 'tw_matsu' ||
+              meta.id === 'tw_tainan' ||
+              meta.id === 'tw_taoyuan'))
+        : scale >= 1.35 || (meta.id !== 'cn_macau' && meta.id !== 'cn_tianjin'));
+
+  if (!showLabel) return null;
+
+  const invScale = 1 / Math.pow(scale, 0.78);
+  const fontSize = Math.max(2.2, Math.min(12, (isTw ? 8.2 : !unlocked ? 8.6 : 9.6) * invScale));
+  const labelText = lang === 'zh-TW' ? meta.nameTw : meta.nameCn;
+  const shortLabel = scale < 2.6 && labelText.includes(' (') ? labelText.split(' (')[0] : labelText;
+
+  return (
+    <g transform={`translate(${geom.cx}, ${geom.cy})`}>
+      {unlocked ? (
+        meta.tier === 'capital' ? (
+          <circle
+            cx={0}
+            cy={-fontSize * 0.95}
+            r={fontSize * 0.24}
+            fill="#FBBF24"
+            stroke="#06101D"
+            strokeWidth={fontSize * 0.08}
+          />
+        ) : (
+          <circle
+            cx={0}
+            cy={-fontSize * 0.85}
+            r={fontSize * 0.14}
+            fill={selected ? '#FBBF24' : '#E2E8F0'}
+            opacity="0.85"
+          />
+        )
+      ) : (
+        <circle
+          cx={0}
+          cy={-fontSize * 0.85}
+          r={fontSize * 0.13}
+          fill={selected ? '#FBBF24' : '#475569'}
+          opacity="0.7"
+        />
+      )}
+      <text
+        y={0}
+        textAnchor="middle"
+        dominantBaseline="central"
+        fill="none"
+        stroke="#050C17"
+        strokeWidth={fontSize * 0.32}
+        strokeLinejoin="round"
+        opacity={unlocked ? 0.88 : 0.75}
+        fontSize={fontSize}
+        fontWeight={selected || (unlocked && meta.tier === 'capital') ? 700 : 600}
+      >
+        {shortLabel}
+      </text>
+      <text
+        y={0}
+        textAnchor="middle"
+        dominantBaseline="central"
+        fill={selected ? '#FDE68A' : !unlocked ? (hovered ? '#CBD5E1' : '#64748B') : '#F8FAFC'}
+        fontSize={fontSize}
+        fontWeight={selected || (unlocked && meta.tier === 'capital') ? 700 : 600}
+      >
+        {shortLabel}
+      </text>
+      {unlocked && (scale >= 2.2 || (state && state.controlHp < state.maxHp) || selected) && (
+        <g transform={`translate(${-fontSize * 1.3}, ${fontSize * 0.68})`}>
+          <rect
+            width={fontSize * 2.6}
+            height={fontSize * 0.24}
+            rx={fontSize * 0.12}
+            fill="#050C17"
+            opacity="0.85"
+          />
+          <rect
+            width={fontSize * 2.6 * (state ? state.controlHp / Math.max(1, state.maxHp) : 1)}
+            height={fontSize * 0.24}
+            rx={fontSize * 0.12}
+            fill={faction === 'TW' ? '#60A5FA' : '#F87171'}
+          />
+        </g>
+      )}
+      {unlocked && (hasGarrison || isBuilding) && (scale >= 2.0 || selected) && (
+        <circle
+          cx={fontSize * 1.55}
+          cy={fontSize * 0.8}
+          r={fontSize * 0.22}
+          fill={isBuilding ? '#F59E0B' : '#10B981'}
+          stroke="#050C17"
+          strokeWidth={fontSize * 0.08}
+        />
+      )}
+    </g>
+  );
+});
+
 interface StraitMapProps {
   lang: Lang;
   playerFaction: Faction;
@@ -68,10 +330,9 @@ interface StraitMapProps {
   onSelect: (id: string) => void;
   focusTrigger: { id: string; nonce: number } | null;
   strikes: StrikeEffect[];
-  nowMs: number;
 }
 
-export const StraitMap: React.FC<StraitMapProps> = ({
+const StraitMapView: React.FC<StraitMapProps> = ({
   lang,
   playerFaction,
   territories,
@@ -79,12 +340,15 @@ export const StraitMap: React.FC<StraitMapProps> = ({
   onSelect,
   focusTrigger,
   strikes,
-  nowMs,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const cameraGroupRef = useRef<SVGGElement | null>(null);
   const [camera, setCamera] = useState<CameraState>(CAMERA_PRESETS.strait);
   const cameraRef = useRef<CameraState>(CAMERA_PRESETS.strait);
   const animFrameRef = useRef<number | null>(null);
+  const paintFrameRef = useRef<number | null>(null);
+  const pendingCameraRef = useRef<CameraState | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const [activePreset, setActivePreset] = useState<CameraPreset | null>('strait');
   const [hoveredId, setHoveredId] = useState<string | null>(null);
 
@@ -112,23 +376,62 @@ export const StraitMap: React.FC<StraitMapProps> = ({
     };
   }, []);
 
+  const paintCamera = useCallback((next: CameraState) => {
+    cameraRef.current = next;
+    const node = cameraGroupRef.current;
+    if (node) {
+      node.setAttribute('transform', `translate(${next.x}, ${next.y}) scale(${next.scale})`);
+    }
+  }, []);
+
   const cancelAnim = useCallback(() => {
     if (animFrameRef.current !== null) {
       cancelAnimationFrame(animFrameRef.current);
       animFrameRef.current = null;
     }
+    if (paintFrameRef.current !== null) {
+      cancelAnimationFrame(paintFrameRef.current);
+      paintFrameRef.current = null;
+    }
+    pendingCameraRef.current = null;
   }, []);
+
+  const scheduleCameraPaint = useCallback(
+    (next: CameraState) => {
+      pendingCameraRef.current = next;
+      if (paintFrameRef.current !== null) return;
+      paintFrameRef.current = requestAnimationFrame(() => {
+        paintFrameRef.current = null;
+        const pending = pendingCameraRef.current;
+        pendingCameraRef.current = null;
+        if (pending) paintCamera(pending);
+      });
+    },
+    [paintCamera]
+  );
+
+  const commitCamera = useCallback(
+    (next: CameraState) => {
+      paintCamera(next);
+      setCamera((prev) =>
+        prev.x === next.x && prev.y === next.y && prev.scale === next.scale ? prev : next
+      );
+    },
+    [paintCamera]
+  );
 
   const setCameraImmediate = useCallback(
     (updater: CameraState | ((prev: CameraState) => CameraState)) => {
       cancelAnim();
-      setCamera((prev) => {
-        const next = clampCamera(typeof updater === 'function' ? updater(prev) : updater);
-        cameraRef.current = next;
-        return next;
-      });
+      const prev = cameraRef.current;
+      const next = clampCamera(typeof updater === 'function' ? updater(prev) : updater);
+      if (next.scale !== prev.scale) {
+        commitCamera(next);
+      } else {
+        scheduleCameraPaint(next);
+      }
     },
-    [cancelAnim, clampCamera]
+    [cancelAnim, clampCamera, commitCamera, scheduleCameraPaint]
   );
 
   const animateCameraTo = useCallback(
@@ -147,8 +450,7 @@ export const StraitMap: React.FC<StraitMapProps> = ({
           y: start.y + (target.y - start.y) * eased,
           scale: start.scale + (target.scale - start.scale) * eased,
         };
-        cameraRef.current = cur;
-        setCamera(cur);
+        commitCamera(cur);
         if (progress < 1) {
           animFrameRef.current = requestAnimationFrame(step);
         } else {
@@ -157,7 +459,7 @@ export const StraitMap: React.FC<StraitMapProps> = ({
       };
       animFrameRef.current = requestAnimationFrame(step);
     },
-    [cancelAnim, clampCamera]
+    [cancelAnim, clampCamera, commitCamera, paintCamera]
   );
 
   useEffect(() => cancelAnim, [cancelAnim]);
@@ -198,7 +500,7 @@ export const StraitMap: React.FC<StraitMapProps> = ({
       const mouseX = ((e.clientX - rect.left) / rect.width) * MAP_WIDTH;
       const mouseY = ((e.clientY - rect.top) / rect.height) * MAP_HEIGHT;
       const factor = e.deltaY < 0 ? 1.2 : 0.83;
-      setActivePreset(null);
+      setActivePreset((prev) => (prev === null ? prev : null));
       setCameraImmediate((prev) => {
         const nextScale = Math.min(9.5, Math.max(0.45, prev.scale * factor));
         const ratio = nextScale / prev.scale;
@@ -257,7 +559,6 @@ export const StraitMap: React.FC<StraitMapProps> = ({
       const pinch = pinchStartRef.current;
       const nextScale = Math.min(9.5, Math.max(0.45, pinch.scale * (dist / pinch.dist)));
       const ratio = nextScale / pinch.scale;
-      setActivePreset(null);
       setCameraImmediate({
         scale: nextScale,
         x: pinch.midX - (pinch.midX - pinch.origX) * ratio,
@@ -274,7 +575,6 @@ export const StraitMap: React.FC<StraitMapProps> = ({
     if (Math.hypot(dx, dy) > 4) {
       dragRef.current.moved = true;
     }
-    setActivePreset(null);
     setCameraImmediate({
       scale: cameraRef.current.scale,
       x: dragRef.current.origX + dx,
@@ -288,9 +588,34 @@ export const StraitMap: React.FC<StraitMapProps> = ({
       pinchStartRef.current = null;
     }
     if (pointersRef.current.size === 0) {
+      const dragged = dragRef.current.moved;
       dragRef.current.dragging = false;
+      if (paintFrameRef.current !== null) {
+        cancelAnimationFrame(paintFrameRef.current);
+        paintFrameRef.current = null;
+      }
+      const pending = pendingCameraRef.current;
+      pendingCameraRef.current = null;
+      const next = pending ?? cameraRef.current;
+      paintCamera(next);
+      if (next.scale !== camera.scale) {
+        commitCamera(next);
+      }
+      if (dragged) {
+        setActivePreset((prev) => (prev === null ? prev : null));
+      }
     }
   };
+
+  const handleRegionHover = useCallback((id: string) => {
+    if (dragRef.current.dragging) return;
+    setHoveredId(id);
+  }, []);
+
+  const handleRegionLeave = useCallback((id: string) => {
+    if (dragRef.current.dragging) return;
+    setHoveredId((prev) => (prev === id ? null : prev));
+  }, []);
 
   const zoomBy = (factor: number) => {
     setActivePreset(null);
@@ -307,6 +632,40 @@ export const StraitMap: React.FC<StraitMapProps> = ({
   };
 
   // Order regions so selected & hovered & small enclosed cities (Taipei, Chiayi City, Hsinchu City, HK, Macau, Kinmen) render on top!
+  const hasActiveBuilding = useMemo(
+    () =>
+      Object.values(territories).some(
+        (st) => !!st.buildingType && st.buildingCompletesAt > Date.now()
+      ),
+    [territories]
+  );
+
+  useEffect(() => {
+    if (!hasActiveBuilding) return;
+    const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [hasActiveBuilding]);
+
+  const regionView = useMemo(() => {
+    const unlocked = new Set<string>();
+    const outOfRange = new Set<string>();
+    for (const meta of TERRITORIES) {
+      if (!REGION_GEOMS[meta.id]) continue;
+      const isUnlocked = isTerritoryUnlocked(meta.id, territories);
+      if (isUnlocked) unlocked.add(meta.id);
+      const st = territories[meta.id];
+      const faction = st ? st.faction : meta.originalFaction;
+      if (
+        isUnlocked &&
+        faction !== playerFaction &&
+        !getAttackEligibility(meta.id, playerFaction, territories).canAttack
+      ) {
+        outOfRange.add(meta.id);
+      }
+    }
+    return { unlocked, outOfRange };
+  }, [territories, playerFaction]);
+
   const orderedRegions = useMemo(() => {
     const priority = (id: string) => {
       if (id === selectedId) return 4;
@@ -581,16 +940,6 @@ export const StraitMap: React.FC<StraitMapProps> = ({
               />
             </pattern>
 
-            {/* Continental Shelf Bathymetric Coastal Glow */}
-            <filter id="coastalShelfGlow" x="-8%" y="-8%" width="116%" height="116%">
-              <feDropShadow dx="0" dy="0" stdDeviation="6" floodColor="#1E5F8A" floodOpacity="0.42" />
-            </filter>
-
-            {/* Active Landmass Elevation Shadow */}
-            <filter id="landDropShadow" x="-6%" y="-6%" width="112%" height="112%">
-              <feDropShadow dx="0" dy="1.5" stdDeviation="2.5" floodColor="#02060D" floodOpacity="0.65" />
-            </filter>
-
             {/* Selected Region Luminous Gold Highlight */}
             <filter id="selectedGlow" x="-25%" y="-25%" width="150%" height="150%">
               <feDropShadow dx="0" dy="0" stdDeviation="2.2" floodColor="#FBBF24" floodOpacity="0.9" />
@@ -601,7 +950,10 @@ export const StraitMap: React.FC<StraitMapProps> = ({
           <rect x={0} y={0} width={MAP_WIDTH} height={MAP_HEIGHT} fill="url(#oceanBathymetry)" />
 
           {/* Camera Transform Group (Native SVG transform for razor-sharp high-zoom vector clarity) */}
-          <g transform={`translate(${camera.x}, ${camera.y}) scale(${camera.scale})`}>
+          <g
+            ref={cameraGroupRef}
+            transform={`translate(${cameraRef.current.x}, ${cameraRef.current.y}) scale(${cameraRef.current.scale})`}
+          >
             {/* Nautical Latitude / Longitude Graticule */}
             <g opacity="0.24" stroke="#2D4A6E" strokeWidth={0.65 / Math.sqrt(camera.scale)}>
               {graticule.verticals.map((v) => (
@@ -627,7 +979,7 @@ export const StraitMap: React.FC<StraitMapProps> = ({
             </g>
 
             {/* Layer 1: Surrounding East Asia Context Countries (Japan, Korea, Philippines, Vietnam, etc.) */}
-            <g filter="url(#coastalShelfGlow)">
+            <g>
               {mapGeometries.neighborPaths.map((nb) => (
                 <path
                   key={`nb-${nb.id}`}
@@ -716,118 +1068,26 @@ export const StraitMap: React.FC<StraitMapProps> = ({
             />
 
             {/* Layer 4: All 63 Interactive Real-Border Administrative Regions (Including Frontline-Unlockable Inland China) */}
-            <g filter="url(#landDropShadow)">
+            <g>
               {orderedRegions.map((meta) => {
                 const geom = REGION_GEOMS[meta.id];
-                const st = territories[meta.id];
-                const unlocked = isTerritoryUnlocked(meta.id, territories);
-                const faction = st ? st.faction : meta.originalFaction;
-                const hpRatio = st ? Math.max(0.2, st.controlHp / Math.max(1, st.maxHp)) : 1;
-                const isDamaged = unlocked && !!(st && st.controlHp < st.maxHp);
-                const isSelected = selectedId === meta.id;
-                const isHovered = hoveredId === meta.id;
-                const isCompactIsland = COMPACT_ISLAND_IDS.has(meta.id);
-
-                const fillId = !unlocked
-                  ? 'url(#bgLandTerrain)'
-                  : faction === 'TW'
-                    ? isSelected
-                      ? 'url(#twFillSelected)'
-                      : isHovered
-                        ? 'url(#twFillHover)'
-                        : 'url(#twFillBase)'
-                    : isSelected
-                      ? 'url(#cnFillSelected)'
-                      : isHovered
-                        ? 'url(#cnFillHover)'
-                        : 'url(#cnFillBase)';
-
-                const strokeColor = !unlocked
-                  ? isSelected
-                    ? '#FBBF24'
-                    : isHovered
-                      ? '#94A3B8'
-                      : '#2D425E'
-                  : isSelected
-                    ? '#FBBF24'
-                    : isHovered
-                      ? '#F8FAFC'
-                      : faction === 'TW'
-                        ? '#93C5FD'
-                        : '#FCA5A5';
-
-                const strokeOpacity = isSelected ? 1 : isHovered ? 0.92 : unlocked ? 0.45 : 0.7;
-                const strokeW =
-                  (isSelected ? 1.9 : isHovered ? 1.25 : unlocked ? 0.6 : 0.7) /
-                  Math.pow(camera.scale, 0.78);
-
-                const isEnemyOutOfRange =
-                  unlocked &&
-                  faction !== playerFaction &&
-                  !getAttackEligibility(meta.id, playerFaction, territories).canAttack;
-
-                const fillOpacity = !unlocked
-                  ? isSelected
-                    ? 0.96
-                    : isHovered
-                      ? 0.92
-                      : 0.85
-                  : isSelected
-                    ? 0.96
-                    : isEnemyOutOfRange
-                      ? 0.54
-                      : 0.68 + hpRatio * 0.27;
-
+                if (!geom) return null;
                 return (
-                  <g
+                  <RegionShape
                     key={meta.id}
-                    onMouseEnter={() => setHoveredId(meta.id)}
-                    onMouseLeave={() => setHoveredId((prev) => (prev === meta.id ? null : prev))}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      if (!dragRef.current.moved) {
-                        onSelect(meta.id);
-                      }
-                    }}
-                    className="cursor-pointer"
-                    filter={isSelected ? 'url(#selectedGlow)' : undefined}
-                  >
-                    {/* Real High-Resolution Administrative Polygon */}
-                    <path
-                      d={geom.d}
-                      fill={fillId}
-                      fillOpacity={fillOpacity}
-                      stroke={strokeColor}
-                      strokeOpacity={strokeOpacity}
-                      strokeWidth={strokeW}
-                      strokeLinejoin="round"
-                      style={{ transition: 'fill-opacity 400ms ease, stroke 300ms ease' }}
-                    />
-
-                    {/* Siege Tactical Hatch Overlay when damaged */}
-                    {isDamaged && (
-                      <path
-                        d={geom.d}
-                        fill="url(#siegeHatch)"
-                        pointerEvents="none"
-                      />
-                    )}
-
-                    {/* Clickable Tactical Ring Halo for Small Strategic Islands / SARs */}
-                    {isCompactIsland && unlocked && (
-                      <circle
-                        cx={geom.cx}
-                        cy={geom.cy}
-                        r={Math.max(2.6, 8.5 / Math.pow(camera.scale, 0.8))}
-                        fill={faction === 'TW' ? '#3B82F6' : '#EF4444'}
-                        fillOpacity={isSelected ? 0.28 : isHovered ? 0.24 : 0.14}
-                        stroke={isSelected ? '#FBBF24' : faction === 'TW' ? '#60A5FA' : '#F87171'}
-                        strokeOpacity={isSelected ? 0.95 : 0.6}
-                        strokeWidth={0.85 / Math.pow(camera.scale, 0.75)}
-                        strokeDasharray={isSelected ? undefined : `${2.2 / Math.sqrt(camera.scale)} ${1.8 / Math.sqrt(camera.scale)}`}
-                      />
-                    )}
-                  </g>
+                    meta={meta}
+                    geom={geom}
+                    state={territories[meta.id]}
+                    unlocked={regionView.unlocked.has(meta.id)}
+                    outOfRange={regionView.outOfRange.has(meta.id)}
+                    selected={selectedId === meta.id}
+                    hovered={hoveredId === meta.id}
+                    scale={camera.scale}
+                    draggingRef={dragRef}
+                    onHover={handleRegionHover}
+                    onLeave={handleRegionLeave}
+                    onSelect={onSelect}
+                  />
                 );
               })}
             </g>
@@ -837,146 +1097,19 @@ export const StraitMap: React.FC<StraitMapProps> = ({
               {TERRITORIES.map((meta) => {
                 const geom = REGION_GEOMS[meta.id];
                 if (!geom) return null;
-                const st = territories[meta.id];
-                const unlocked = isTerritoryUnlocked(meta.id, territories);
-                const faction = st ? st.faction : meta.originalFaction;
-                const isSelected = selectedId === meta.id;
-                const isHovered = hoveredId === meta.id;
-                const isBuilding = unlocked && !!(st && st.buildingType && st.buildingCompletesAt > nowMs);
-                const hasGarrison = unlocked && !!(st && st.garrisonCount > 0);
-                const isTw = meta.originalFaction === 'TW';
-
-                // Smart anti-overlap zoom visibility
-                const showLabel =
-                  isSelected ||
-                  isHovered ||
-                  (!unlocked
-                    ? MAJOR_INLAND_LABEL_IDS.has(meta.id) || camera.scale >= 1.45
-                    : isTw
-                      ? camera.scale >= 3.8 ||
-                        meta.id === 'tw_taipei' ||
-                        meta.id === 'tw_taichung' ||
-                        meta.id === 'tw_kaohsiung' ||
-                        meta.id === 'tw_hualien' ||
-                        (camera.scale >= 2.2 &&
-                          (meta.id === 'tw_kinmen' ||
-                            meta.id === 'tw_penghu' ||
-                            meta.id === 'tw_matsu' ||
-                            meta.id === 'tw_tainan' ||
-                            meta.id === 'tw_taoyuan'))
-                      : camera.scale >= 1.35 ||
-                        (meta.id !== 'cn_macau' && meta.id !== 'cn_tianjin'));
-
-                if (!showLabel) return null;
-
-                const invScale = 1 / Math.pow(camera.scale, 0.78);
-                const fontSize = Math.max(
-                  2.2,
-                  Math.min(12, (isTw ? 8.2 : !unlocked ? 8.6 : 9.6) * invScale)
-                );
-                const labelText = lang === 'zh-TW' ? meta.nameTw : meta.nameCn;
-                const shortLabel =
-                  camera.scale < 2.6 && labelText.includes(' (')
-                    ? labelText.split(' (')[0]
-                    : labelText;
-
                 return (
-                  <g key={`lbl-${meta.id}`} transform={`translate(${geom.cx}, ${geom.cy})`}>
-                    {/* Capital Star or Tactical City Dot */}
-                    {unlocked ? (
-                      meta.tier === 'capital' ? (
-                        <circle
-                          cx={0}
-                          cy={-fontSize * 0.95}
-                          r={fontSize * 0.24}
-                          fill="#FBBF24"
-                          stroke="#06101D"
-                          strokeWidth={fontSize * 0.08}
-                        />
-                      ) : (
-                        <circle
-                          cx={0}
-                          cy={-fontSize * 0.85}
-                          r={fontSize * 0.14}
-                          fill={isSelected ? '#FBBF24' : '#E2E8F0'}
-                          opacity="0.85"
-                        />
-                      )
-                    ) : (
-                      <circle
-                        cx={0}
-                        cy={-fontSize * 0.85}
-                        r={fontSize * 0.13}
-                        fill={isSelected ? '#FBBF24' : '#475569'}
-                        opacity="0.7"
-                      />
-                    )}
-
-                    {/* Clean High-Contrast Haloed Typography */}
-                    <text
-                      y={0}
-                      textAnchor="middle"
-                      dominantBaseline="central"
-                      fill="none"
-                      stroke="#050C17"
-                      strokeWidth={fontSize * 0.32}
-                      strokeLinejoin="round"
-                      opacity={unlocked ? 0.88 : 0.75}
-                      fontSize={fontSize}
-                      fontWeight={isSelected || (unlocked && meta.tier === 'capital') ? 700 : 600}
-                    >
-                      {shortLabel}
-                    </text>
-                    <text
-                      y={0}
-                      textAnchor="middle"
-                      dominantBaseline="central"
-                      fill={
-                        isSelected
-                          ? '#FDE68A'
-                          : !unlocked
-                            ? isHovered
-                              ? '#CBD5E1'
-                              : '#64748B'
-                            : '#F8FAFC'
-                      }
-                      fontSize={fontSize}
-                      fontWeight={isSelected || (unlocked && meta.tier === 'capital') ? 700 : 600}
-                    >
-                      {shortLabel}
-                    </text>
-
-                    {/* Micro HP Bar when zoomed in or damaged (unlocked regions only) */}
-                    {unlocked && (camera.scale >= 2.2 || (st && st.controlHp < st.maxHp) || isSelected) && (
-                      <g transform={`translate(${-fontSize * 1.3}, ${fontSize * 0.68})`}>
-                        <rect
-                          width={fontSize * 2.6}
-                          height={fontSize * 0.24}
-                          rx={fontSize * 0.12}
-                          fill="#050C17"
-                          opacity="0.85"
-                        />
-                        <rect
-                          width={fontSize * 2.6 * (st ? st.controlHp / Math.max(1, st.maxHp) : 1)}
-                          height={fontSize * 0.24}
-                          rx={fontSize * 0.12}
-                          fill={faction === 'TW' ? '#60A5FA' : '#F87171'}
-                        />
-                      </g>
-                    )}
-
-                    {/* Garrison / Building Tactical Pip */}
-                    {unlocked && (hasGarrison || isBuilding) && (camera.scale >= 2.0 || isSelected) && (
-                      <circle
-                        cx={fontSize * 1.55}
-                        cy={fontSize * 0.8}
-                        r={fontSize * 0.22}
-                        fill={isBuilding ? '#F59E0B' : '#10B981'}
-                        stroke="#050C17"
-                        strokeWidth={fontSize * 0.08}
-                      />
-                    )}
-                  </g>
+                  <RegionLabel
+                    key={`lbl-${meta.id}`}
+                    meta={meta}
+                    geom={geom}
+                    state={territories[meta.id]}
+                    unlocked={regionView.unlocked.has(meta.id)}
+                    selected={selectedId === meta.id}
+                    hovered={hoveredId === meta.id}
+                    scale={camera.scale}
+                    lang={lang}
+                    nowMs={nowMs}
+                  />
                 );
               })}
             </g>
@@ -1225,3 +1358,5 @@ export const StraitMap: React.FC<StraitMapProps> = ({
     </div>
   );
 };
+
+export const StraitMap = React.memo(StraitMapView);

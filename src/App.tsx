@@ -194,6 +194,7 @@ export default function App() {
   const langRef = useRef(lang);
   const needsSetupRef = useRef(needsSetup);
   const aiTouchedAtRef = useRef<Record<string, number>>({});
+  const resourceTickRef = useRef(false);
   territoriesRef.current = territories;
   aiCommandersRef.current = aiCommanders;
   playerRef.current = player;
@@ -283,14 +284,36 @@ export default function App() {
     return unsub;
   }, []);
 
-  // Persist guest profile locally
+  // Persist guest profile locally. Resource ticks happen every second, so those
+  // writes are batched; other profile changes still save immediately.
   useEffect(() => {
-    if (!authUser) {
+    if (authUser) return;
+    const saveGuest = () => {
       try {
-        localStorage.setItem(LOCAL_PROFILE_KEY, JSON.stringify(player));
+        localStorage.setItem(LOCAL_PROFILE_KEY, JSON.stringify(playerRef.current));
       } catch {
         // ignore quota errors
       }
+    };
+    const timer = window.setInterval(saveGuest, 4000);
+    window.addEventListener('pagehide', saveGuest);
+    return () => {
+      saveGuest();
+      window.clearInterval(timer);
+      window.removeEventListener('pagehide', saveGuest);
+    };
+  }, [authUser]);
+
+  useEffect(() => {
+    if (authUser) return;
+    if (resourceTickRef.current) {
+      resourceTickRef.current = false;
+      return;
+    }
+    try {
+      localStorage.setItem(LOCAL_PROFILE_KEY, JSON.stringify(player));
+    } catch {
+      // ignore quota errors
     }
   }, [player, authUser]);
 
@@ -395,6 +418,7 @@ export default function App() {
     const timer = window.setInterval(() => {
       const now = Date.now();
       setNowMs(now);
+      resourceTickRef.current = true;
       setPlayer((prev) => ({
         ...prev,
         gold: Math.min(9999999, prev.gold + rates.goldPerMin / 60),
@@ -1515,6 +1539,11 @@ export default function App() {
     await syncPlayerToCloud(nextPlayer);
   };
 
+  const handleSelectTerritory = useCallback((id: string) => {
+    setSelectedId(id);
+    setMobileInspectorOpen(true);
+  }, []);
+
   const handleLocateTerritory = (territoryId: string) => {
     setActiveTab('map');
     setSelectedId(territoryId);
@@ -1676,13 +1705,9 @@ export default function App() {
                 playerFaction={player.faction}
                 territories={territories}
                 selectedId={selectedId}
-                onSelect={(id) => {
-                  setSelectedId(id);
-                  setMobileInspectorOpen(true);
-                }}
+                onSelect={handleSelectTerritory}
                 focusTrigger={focusTrigger}
                 strikes={strikes}
-                nowMs={nowMs}
               />
             </div>
 
