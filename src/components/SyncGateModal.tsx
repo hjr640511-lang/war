@@ -10,6 +10,7 @@ interface SyncGateModalProps {
   notice?: string;
   onChangeLang: (lang: Lang) => void;
   onSignInGoogle: () => void;
+  onOpenGuide: () => void;
 }
 
 export const SyncGateModal: React.FC<SyncGateModalProps> = ({
@@ -18,6 +19,7 @@ export const SyncGateModal: React.FC<SyncGateModalProps> = ({
   notice,
   onChangeLang,
   onSignInGoogle,
+  onOpenGuide,
 }) => {
   const [imgErr, setImgErr] = React.useState(false);
 
@@ -101,6 +103,14 @@ export const SyncGateModal: React.FC<SyncGateModalProps> = ({
               ? '正在確認同步狀態…'
               : '正在确认同步状态…'
             : t(lang, 'signIn')}
+        </button>
+
+        <button
+          type="button"
+          onClick={onOpenGuide}
+          className="w-full py-2.5 px-5 rounded-lg text-sm font-semibold bg-slate-800 text-slate-100 hover:bg-slate-700 cursor-pointer"
+        >
+          {lang === 'zh-TW' ? '作戰說明' : '作战说明'}
         </button>
       </div>
     </div>

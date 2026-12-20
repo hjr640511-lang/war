@@ -17,6 +17,7 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import {
+  BookOpen,
   Clock,
   FastForward,
   Flame,
@@ -33,6 +34,7 @@ import {
 } from 'lucide-react';
 import { AlliancePanel } from './components/AlliancePanel';
 import { ChatPanel } from './components/ChatPanel';
+import { GuidePanel } from './components/GuidePanel';
 import { FactionSetupModal } from './components/FactionSetupModal';
 import { SyncGateModal } from './components/SyncGateModal';
 import { LeaderboardPanel } from './components/LeaderboardPanel';
@@ -303,6 +305,7 @@ export default function App() {
     return saved === 'zh-CN' ? 'zh-CN' : 'zh-TW';
   });
   const [activeTab, setActiveTab] = useState<ActiveTab>('map');
+  const [guideOpen, setGuideOpen] = useState(false);
   const [chatChannel, setChatChannel] = useState<ChatChannel>('faction');
   const [factionMessages, setFactionMessages] = useState<ChatMessage[]>([]);
   const [allianceMessages, setAllianceMessages] = useState<ChatMessage[]>([]);
@@ -2568,6 +2571,14 @@ export default function App() {
             <MessageSquare className="w-3.5 h-3.5" />
             {t(lang, 'navChat')}
           </button>
+          <button
+            type="button"
+            onClick={() => setGuideOpen(true)}
+            className="px-2.5 py-1 rounded-md bg-slate-800 text-slate-100 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+          >
+            <BookOpen className="w-3.5 h-3.5" />
+            {t(lang, 'navGuide')}
+          </button>
           <span className="text-amber-300">
             {t(lang, 'gold')} <strong>{Math.floor(player.gold).toLocaleString()}</strong>
             <span className="text-slate-500 ml-1">+{rates.goldPerMin}</span>
@@ -2834,8 +2845,11 @@ export default function App() {
           notice={sessionNotice || undefined}
           onChangeLang={handleChangeLang}
           onSignInGoogle={handleSignIn}
+          onOpenGuide={() => setGuideOpen(true)}
         />
       )}
+
+      {guideOpen && <GuidePanel lang={lang} onClose={() => setGuideOpen(false)} />}
 
       {/* Initial Faction Selection Modal */}
       {authUser && needsSetup && !sessionChecking && (
