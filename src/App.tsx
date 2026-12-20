@@ -101,6 +101,14 @@ import {
 } from './lib/deviceSession';
 import { applyElapsedResources } from './lib/resourceSave';
 import {
+  applyGarrisonLedger,
+  ledgerFromCloud,
+  ledgerFromTerritories,
+  ledgerToCloud,
+  readLocalGarrisonLedger,
+  writeLocalGarrisonLedger,
+} from './lib/garrisonLedger';
+import {
   auth,
   db,
   googleProvider,
@@ -226,8 +234,18 @@ function mergeTerritoryState(base: TerritoryState, incoming: Partial<TerritorySt
       typeof incoming.buildingCompletesAt === 'number' && Number.isFinite(incoming.buildingCompletesAt)
         ? incoming.buildingCompletesAt
         : 0,
-    garrisonPlayerCount: base.garrisonPlayerCount || 0,
-    garrisonPlayerPower: base.garrisonPlayerPower || 0,
+    garrisonPlayerCount: Math.min(
+      typeof incoming.garrisonPlayerCount === 'number' && Number.isFinite(incoming.garrisonPlayerCount)
+        ? Math.max(0, Math.floor(incoming.garrisonPlayerCount))
+        : base.garrisonPlayerCount || 0,
+      typeof incoming.garrisonCount === 'number' ? Math.max(0, incoming.garrisonCount) : base.garrisonCount
+    ),
+    garrisonPlayerPower: Math.min(
+      typeof incoming.garrisonPlayerPower === 'number' && Number.isFinite(incoming.garrisonPlayerPower)
+        ? Math.max(0, Math.floor(incoming.garrisonPlayerPower))
+        : base.garrisonPlayerPower || 0,
+      typeof incoming.garrisonPower === 'number' ? Math.max(0, incoming.garrisonPower) : base.garrisonPower
+    ),
     faction: incoming.faction === 'TW' || incoming.faction === 'CN' ? incoming.faction : base.faction,
   };
 }
@@ -459,6 +477,8 @@ export default function App() {
   const lastHitReportAtRef = useRef(0);
   const garrisonMoveRef = useRef<{ fromId: string; amount: number } | null>(null);
   const moveGarrisonRef = useRef<(territoryId: string) => void>(() => {});
+  const garrisonLedgerSavedRef = useRef('');
+  const [garrisonLedgerReady, setGarrisonLedgerReady] = useState(false);
   const [reinforceReadyAt, setReinforceReadyAt] = useState(0);
   const ratesRef = useRef({ goldPerMin: 35, steelPerMin: 28, supplyPerMin: 32 });
   const aiCloudEnabledRef = useRef(true);
@@ -638,6 +658,66 @@ export default function App() {
 
   // Persist guest profile and local battlefield. Resource ticks happen every second,
   // so those writes are batched; other profile changes still save immediately.
+  useEffect(() => {
+    setGarrisonLedgerReady(false);
+    garrisonLedgerSavedRef.current = '';
+    if (!authReady || !authUser || needsSetup || !sessionHeld) return;
+    const uid = authUser.uid;
+    let cancelled = false;
+    const applyLedger = (ledger: ReturnType<typeof readLocalGarrisonLedger>) => {
+      const next = applyGarrisonLedger(territoriesRef.current, ledger, uid);
+      territoriesRef.current = next;
+      setTerritories(next);
+    };
+    void (async () => {
+      const localLedger = readLocalGarrisonLedger(uid);
+      if (Object.keys(localLedger).length > 0) applyLedger(localLedger);
+      try {
+        const snap = await getDoc(doc(db, 'player_garrisons', uid));
+        if (cancelled) return;
+        if (snap.exists()) {
+          const cloudLedger = ledgerFromCloud(snap.data());
+          applyLedger(cloudLedger);
+          writeLocalGarrisonLedger(uid, cloudLedger);
+          garrisonLedgerSavedRef.current = JSON.stringify(ledgerToCloud(uid, cloudLedger));
+        } else if (Object.keys(localLedger).length > 0) {
+          garrisonLedgerSavedRef.current = '';
+        }
+      } catch (err) {
+        console.warn('Stationed troop ledger could not be loaded from the cloud:', err);
+      } finally {
+        if (!cancelled) setGarrisonLedgerReady(true);
+      }
+    })();
+    return () => {
+      cancelled = true;
+      setGarrisonLedgerReady(false);
+    };
+  }, [authReady, authUser, needsSetup, sessionHeld]);
+
+  useEffect(() => {
+    if (!authReady || !authUser || needsSetup || !sessionHeld || !garrisonLedgerReady) return;
+    const uid = authUser.uid;
+    const ledger = ledgerFromTerritories(territories, uid);
+    writeLocalGarrisonLedger(uid, ledger);
+    const payload = ledgerToCloud(uid, ledger);
+    const serialized = JSON.stringify(payload);
+    if (serialized === garrisonLedgerSavedRef.current) return;
+    const timer = window.setTimeout(() => {
+      void setDoc(doc(db, 'player_garrisons', uid), {
+        ...payload,
+        updatedAt: serverTimestamp(),
+      })
+        .then(() => {
+          garrisonLedgerSavedRef.current = serialized;
+        })
+        .catch((err) => {
+          console.warn('Stationed troop ledger could not be saved to the cloud:', err);
+        });
+    }, 700);
+    return () => window.clearTimeout(timer);
+  }, [authReady, authUser, needsSetup, sessionHeld, garrisonLedgerReady, territories]);
+
   useEffect(() => {
     if (!authReady || !authUser || needsSetup) return;
     const saveWorld = () => {
@@ -1721,8 +1801,9 @@ export default function App() {
               if (committed) {
                 const merged = {
                   ...committed,
-                  garrisonPlayerCount: nextTerritory.garrisonPlayerCount || 0,
-                  garrisonPlayerPower: nextTerritory.garrisonPlayerPower || 0,
+                  ...(captured
+                    ? { garrisonPlayerCount: 0, garrisonPlayerPower: 0 }
+                    : garrisonLoss(previousTerritory, committed.garrisonCount)),
                 };
                 territoriesRef.current = { ...territoriesRef.current, [id]: merged };
                 setTerritories(territoriesRef.current);
@@ -2118,8 +2199,9 @@ export default function App() {
           reportedCaptured = target.faction !== spentPlayer.faction && committed.faction === spentPlayer.faction;
           reportedTerritory = {
             ...committed,
-            garrisonPlayerCount: nextTerritory.garrisonPlayerCount || 0,
-            garrisonPlayerPower: nextTerritory.garrisonPlayerPower || 0,
+            ...(reportedCaptured
+              ? { garrisonPlayerCount: 0, garrisonPlayerPower: 0 }
+              : garrisonLoss(target, committed.garrisonCount)),
           };
           territoriesRef.current = { ...territoriesRef.current, [territoryId]: reportedTerritory };
           setTerritories(territoriesRef.current);
@@ -3008,6 +3090,7 @@ export default function App() {
           controlHp: nextHp,
           garrisonPower: Math.max(0, target.garrisonPower - Math.round(totalDamage * 0.3)),
           garrisonCount: Math.max(0, target.garrisonCount - Math.ceil(totalDamage / 35)),
+          ...garrisonLoss(target, Math.max(0, target.garrisonCount - Math.ceil(totalDamage / 35))),
         };
 
     let resolvedTerritory = nextTerritory;
@@ -3019,8 +3102,9 @@ export default function App() {
           resolvedCaptured = target.faction !== camp.faction && committed.faction === camp.faction;
           resolvedTerritory = {
             ...committed,
-            garrisonPlayerCount: nextTerritory.garrisonPlayerCount || 0,
-            garrisonPlayerPower: nextTerritory.garrisonPlayerPower || 0,
+            ...(resolvedCaptured
+              ? { garrisonPlayerCount: 0, garrisonPlayerPower: 0 }
+              : garrisonLoss(target, committed.garrisonCount)),
           };
         }
       } catch (err) {

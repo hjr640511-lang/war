@@ -558,7 +558,27 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // 7. One active device per signed-in account
+    // 7. Personal stationed-troop ledger. Territory docs cannot store this split.
+    match /player_garrisons/{playerId} {
+      allow get: if isValidId(playerId)
+        && request.auth != null
+        && request.auth.uid == playerId
+        && (resource == null || existing().uid == playerId);
+      allow list: if false;
+      allow create, update: if isVerifiedUser()
+        && isValidId(playerId)
+        && playerId == request.auth.uid
+        && incoming().keys().hasOnly(['uid', 'territoryIds', 'counts', 'powers', 'visibility', 'updatedAt'])
+        && incoming().uid == playerId
+        && incoming().territoryIds is list && incoming().territoryIds.size() <= 55
+        && incoming().counts is list && incoming().counts.size() == incoming().territoryIds.size()
+        && incoming().powers is list && incoming().powers.size() == incoming().territoryIds.size()
+        && incoming().visibility == 'public'
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    // 8. One active device per signed-in account
     match /player_sessions/{playerId} {
       allow get: if isValidId(playerId)
         && request.auth != null
@@ -586,7 +606,7 @@ service cloud.firestore {
         && playerId == request.auth.uid;
     }
 
-    // 8. Shared sky-plague boss. HP is fixed and only falls by one hit at a time.
+    // 9. Shared sky-plague boss. HP is fixed and only falls by one hit at a time.
     match /plague_boss/{eventId} {
       allow get: if isValidId(eventId) && (resource == null || existing().visibility == 'public');
       allow list: if false;
@@ -614,7 +634,7 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // 9. Shared AI tick lease
+    // 10. Shared AI tick lease
     match /world_clock/{clockId} {
       allow get: if clockId == 'ai' && (resource == null || existing().visibility == 'public');
       allow list: if false;
