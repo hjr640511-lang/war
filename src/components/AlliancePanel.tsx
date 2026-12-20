@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Flame, LogOut, MapPin, Plus, Shield, Swords, Users } from 'lucide-react';
 import { t } from '../data/i18n';
 import type { Alliance, JointCampaign, Lang, PlayerProfile } from '../types/game';
+import { campaignClosesAt, isCampaignOpen } from '../lib/campaignWindow';
 
 interface AlliancePanelProps {
   lang: Lang;
@@ -39,7 +40,7 @@ export const AlliancePanel: React.FC<AlliancePanelProps> = ({
 
   const myAlliance = alliances.find((a) => a.id === player.allianceId) || null;
   const sameFactionAlliances = alliances.filter((a) => a.faction === player.faction);
-  const activeCampaigns = campaigns.filter((c) => c.status === 'rallying');
+  const activeCampaigns = campaigns.filter((c) => isCampaignOpen(c, nowMs));
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -168,7 +169,9 @@ export const AlliancePanel: React.FC<AlliancePanelProps> = ({
           ) : (
             <div className="space-y-3">
               {activeCampaigns.map((camp) => {
-                const remainSec = Math.max(0, Math.ceil((camp.rallyEndsAt - nowMs) / 1000));
+                const rallyRemainSec = Math.max(0, Math.ceil((camp.rallyEndsAt - nowMs) / 1000));
+                const closeRemainSec = Math.max(0, Math.ceil((campaignClosesAt(camp) - nowMs) / 1000));
+                const remainSec = rallyRemainSec;
                 const isSameAlliance = camp.allianceId === player.allianceId;
                 const alreadyPledged =
                   camp.launcherUid === player.uid || pledgedCampaignIds.includes(camp.id);
@@ -214,8 +217,15 @@ export const AlliancePanel: React.FC<AlliancePanelProps> = ({
                       </span>
                       <span aria-hidden="true">·</span>
                       <span>
-                        {lang === 'zh-TW' ? '集結倒數' : '集结倒数'}:{' '}
-                        <strong>{remainSec}s</strong>
+                        {rallyRemainSec > 0
+                          ? lang === 'zh-TW'
+                            ? '集結倒數'
+                            : '集结倒数'
+                          : lang === 'zh-TW'
+                            ? '總攻剩餘'
+                            : '总攻剩余'}
+                        :{' '}
+                        <strong>{rallyRemainSec > 0 ? rallyRemainSec : closeRemainSec}s</strong>
                       </span>
                     </div>
 

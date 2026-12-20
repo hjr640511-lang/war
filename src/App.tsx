@@ -105,6 +105,7 @@ import {
   OperationType,
 } from './lib/firebase';
 import { isLineBrowser, openGameOutsideLine } from './lib/lineBrowser';
+import { CAMPAIGN_RALLY_MS, campaignClosesAt, isCampaignOpen } from './lib/campaignWindow';
 import type {
   ActiveTab,
   Alliance,
@@ -400,6 +401,7 @@ export default function App() {
   const campaignsRef = useRef(campaigns);
   const reportsRef = useRef(reports);
   const pledgedCampaignIdsRef = useRef(pledgedCampaignIds);
+  const expiredCampaignIdsRef = useRef<Set<string>>(new Set());
   const playerRef = useRef(player);
   const langRef = useRef(lang);
   const needsSetupRef = useRef(needsSetup);
@@ -823,6 +825,33 @@ export default function App() {
       cancelled = true;
     };
   }, [authUser, needsSetup, campaigns]);
+
+  useEffect(() => {
+    if (!authUser || needsSetup || !player.allianceId) return;
+    const expired = campaigns.filter(
+      (camp) =>
+        camp.status === 'rallying' &&
+        camp.allianceId === player.allianceId &&
+        Date.now() >= campaignClosesAt(camp) &&
+        !expiredCampaignIdsRef.current.has(camp.id)
+    );
+    if (expired.length === 0) return;
+    for (const camp of expired) expiredCampaignIdsRef.current.add(camp.id);
+    setCampaigns((prev) =>
+      prev.map((camp) => (expired.some((item) => item.id === camp.id) ? { ...camp, status: 'cancelled' } : camp))
+    );
+    for (const camp of expired) {
+      void updateDoc(doc(db, 'campaigns', camp.id), {
+        status: 'cancelled',
+        rallyPower: camp.rallyPower,
+        participantCount: camp.participantCount,
+        updatedAt: serverTimestamp(),
+      }).catch((err) => {
+        expiredCampaignIdsRef.current.delete(camp.id);
+        console.warn('Campaign expiry warning:', err);
+      });
+    }
+  }, [authUser, needsSetup, player.allianceId, campaigns, nowMs]);
 
   // Resource rates derived from controlled territories & buildings
   const rates = useMemo(
@@ -2322,7 +2351,7 @@ export default function App() {
 
     const campId = makeId('camp');
     const initialPower = Math.max(120, Math.round(player.power * 0.55));
-    const rallyEndsAt = Date.now() + 180 * 1000;
+    const rallyEndsAt = Date.now() + CAMPAIGN_RALLY_MS;
 
     const newCamp: JointCampaign = {
       id: campId,
@@ -2449,6 +2478,10 @@ export default function App() {
     }
     if (camp.rallyEndsAt > Date.now()) {
       showToast(lang === 'zh-TW' ? '集結尚未結束，請等待倒數完成' : '集结尚未结束，请等待倒数完成', 'warn');
+      return;
+    }
+    if (!isCampaignOpen(camp, Date.now())) {
+      showToast(lang === 'zh-TW' ? '這場戰役已結束' : '这场战役已结束', 'warn');
       return;
     }
     const cancelCampaign = async (message: string) => {
