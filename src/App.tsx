@@ -156,6 +156,7 @@ function mergeTerritoryState(base: TerritoryState, incoming: Partial<TerritorySt
         : 0,
     garrisonPlayerCount: base.garrisonPlayerCount || 0,
     garrisonPlayerPower: base.garrisonPlayerPower || 0,
+    faction: incoming.faction === 'TW' || incoming.faction === 'CN' ? incoming.faction : base.faction,
   };
 }
 
@@ -309,13 +310,15 @@ export default function App() {
   const langRef = useRef(lang);
   const needsSetupRef = useRef(needsSetup);
   const authUserRef = useRef(authUser);
-  const aiTouchedAtRef = useRef<Record<string, number>>({});
+  const allPlayersRef = useRef<PlayerProfile[]>([]);
+  const playersReadyRef = useRef(false);
   const resourceTickRef = useRef(false);
   const incomeCatchUpDoneRef = useRef(false);
   const ratesRef = useRef({ goldPerMin: 35, steelPerMin: 28, supplyPerMin: 32 });
   const aiCloudEnabledRef = useRef(true);
   const aiSyncWarnedRef = useRef(false);
   const aiCommandersTouchedAtRef = useRef(0);
+  allPlayersRef.current = allPlayers;
   territoriesRef.current = territories;
   aiCommandersRef.current = aiCommanders;
   alliancesRef.current = alliances;
@@ -466,10 +469,6 @@ export default function App() {
           snap.forEach((docSnap) => {
             const data = docSnap.data() as TerritoryState;
             if (!TERRITORY_META_MAP[data.id]) return;
-            const remoteAt = readTimeMs(data.updatedAt);
-            const localAt = aiTouchedAtRef.current[data.id] ?? 0;
-            if (localAt > remoteAt) return;
-            if (localAt > 0) delete aiTouchedAtRef.current[data.id];
             const meta = TERRITORY_META_MAP[data.id];
             const base = prev[data.id] || createDefaultTerritoryState(meta);
             next[data.id] = mergeTerritoryState(base, data);
@@ -511,9 +510,12 @@ export default function App() {
       (snap) => {
         const list: PlayerProfile[] = [];
         snap.forEach((d) => list.push(d.data() as PlayerProfile));
+        playersReadyRef.current = true;
+        allPlayersRef.current = list;
         setAllPlayers(list);
       },
       (err) => {
+        playersReadyRef.current = true;
         console.warn('Players listener warning:', err.message);
       }
     );
@@ -905,8 +907,8 @@ export default function App() {
       aiSyncWarnedRef.current = true;
       showToast(
         langRef.current === 'zh-TW'
-          ? '共用戰場暫時無法同步，目前先在本機推進戰況'
-          : '共用战场暂时无法同步，目前先在本机推进战况',
+          ? '共用時鐘暫時無法使用，改由一位指揮官同步推進戰況'
+          : '共用时钟暂时无法使用，改由一位指挥官同步推进战况',
         'warn'
       );
     };
@@ -991,7 +993,14 @@ export default function App() {
           createdAt: serverTimestamp(),
         });
       }
-      await batch.commit();
+      try {
+        await batch.commit();
+      } catch (err) {
+        // Commander and report collections may be closed on the live database.
+        // Territory writes still have to land, or each screen keeps its own colors.
+        console.warn('Shared AI commander sync failed:', err);
+      }
+      let territoryWriteFailed = false;
       await Promise.all(
         touchedIds.map(async (id) => {
           const nextTerritory = territories[id];
@@ -1030,16 +1039,24 @@ export default function App() {
               if (!captured) throw new Error('combat update failed');
               await updateDoc(ref, combatUpdate);
             } catch {
-              await setDoc(ref, territoryCloudDocument(nextTerritory));
+              try {
+                await setDoc(ref, territoryCloudDocument(nextTerritory));
+              } catch (err) {
+                territoryWriteFailed = true;
+                console.warn('Shared AI territory sync failed:', id, err);
+              }
             }
           }
         })
       );
+      if (territoryWriteFailed) {
+        throw new Error('Shared AI territory sync failed');
+      }
     };
 
     const timer = window.setInterval(() => {
       void (async () => {
-        if (needsSetupRef.current || !authUserRef.current) return;
+        if (needsSetupRef.current || !authUserRef.current || !playersReadyRef.current) return;
         const uid = authUserRef.current.uid;
         if (aiCloudEnabledRef.current) {
           const claim = await claimSharedAiTick(uid);
@@ -1048,6 +1065,10 @@ export default function App() {
             aiCloudEnabledRef.current = false;
             warnAiSync();
           }
+        }
+        if (!aiCloudEnabledRef.current) {
+          const leaderUid = [uid, ...allPlayersRef.current.map((item) => item.uid)].sort()[0];
+          if (leaderUid !== uid) return;
         }
 
         const now = Date.now();
@@ -1074,7 +1095,6 @@ export default function App() {
         aiCommandersRef.current = result.commanders;
         territoriesRef.current = result.territories;
         aiCommandersTouchedAtRef.current = now;
-        for (const id of result.touchedIds) aiTouchedAtRef.current[id] = now;
 
         setAiCommanders(result.commanders);
         setTerritories(result.territories);
@@ -1115,12 +1135,12 @@ export default function App() {
           }
         }
 
-        if (!aiCloudEnabledRef.current) return;
         try {
           await persistAiWave(result.commanders, result.territories, result.touchedIds, result.reports);
         } catch (err) {
           console.warn('Shared AI wave sync failed:', err);
-          aiCloudEnabledRef.current = false;
+          territoriesRef.current = previousTerritories;
+          setTerritories(previousTerritories);
           warnAiSync();
         }
       })();
