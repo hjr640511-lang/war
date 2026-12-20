@@ -781,13 +781,23 @@ export default function App() {
           exists = null;
         }
 
+        const writeUpdate = async () => {
+          try {
+            await updateDoc(ref, actionUpdate);
+          } catch (err) {
+            // Live rules may still reject building fields on capture until the new rules are deployed.
+            if (action !== 'capture') throw err;
+            await updateDoc(ref, combatUpdate);
+          }
+        };
+
         if (exists === false) {
           await createTerritory();
         } else if (exists === true) {
-          await updateDoc(ref, actionUpdate);
+          await writeUpdate();
         } else {
           try {
-            await updateDoc(ref, actionUpdate);
+            await writeUpdate();
           } catch {
             await createTerritory();
           }
@@ -1000,22 +1010,28 @@ export default function App() {
             garrisonOwnerUid: nextTerritory.garrisonOwnerUid,
             garrisonOwnerName: nextTerritory.garrisonOwnerName,
             updatedAt: serverTimestamp(),
-            ...(captured
-              ? {
-                  maxHp: Math.floor(nextTerritory.maxHp),
-                  bFinanceLv: nextTerritory.bFinanceLv,
-                  bFoundryLv: nextTerritory.bFoundryLv,
-                  bDepotLv: nextTerritory.bDepotLv,
-                  bFortressLv: nextTerritory.bFortressLv,
-                  buildingType: '',
-                  buildingCompletesAt: 0,
-                }
-              : {}),
           };
+          const captureUpdate = captured
+            ? {
+                ...combatUpdate,
+                maxHp: Math.floor(nextTerritory.maxHp),
+                bFinanceLv: nextTerritory.bFinanceLv,
+                bFoundryLv: nextTerritory.bFoundryLv,
+                bDepotLv: nextTerritory.bDepotLv,
+                bFortressLv: nextTerritory.bFortressLv,
+                buildingType: '',
+                buildingCompletesAt: 0,
+              }
+            : combatUpdate;
           try {
-            await updateDoc(ref, combatUpdate);
+            await updateDoc(ref, captureUpdate);
           } catch {
-            await setDoc(ref, territoryCloudDocument(nextTerritory));
+            try {
+              if (!captured) throw new Error('combat update failed');
+              await updateDoc(ref, combatUpdate);
+            } catch {
+              await setDoc(ref, territoryCloudDocument(nextTerritory));
+            }
           }
         })
       );
