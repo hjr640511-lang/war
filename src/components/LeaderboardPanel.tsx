@@ -140,11 +140,6 @@ export const LeaderboardPanel: React.FC<LeaderboardPanelProps> = ({
                         <span className="text-amber-400 mr-1.5">[{p.allianceTag}]</span>
                       )}
                       {displayName}
-                      {isAi && (
-                        <span className="ml-2 text-[10px] font-semibold tracking-wide text-sky-300 border border-sky-500/40 rounded px-1 py-0.5">
-                          {t(lang, 'aiBadge')}
-                        </span>
-                      )}
                       {isMe && (
                         <span className="ml-2 text-xs text-amber-300 font-normal">
                           ({lang === 'zh-TW' ? '你' : '你'})
