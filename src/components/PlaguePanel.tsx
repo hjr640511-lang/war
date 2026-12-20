@@ -34,7 +34,7 @@ export const PlaguePanel: React.FC<PlaguePanelProps> = ({
 
   return (
     <div className="fixed inset-0 z-[55] bg-[#14080c]/94 backdrop-blur-md flex items-end sm:items-center justify-center p-0 sm:p-4">
-      <div className="w-full sm:max-w-3xl h-[92vh] sm:h-auto sm:max-h-[92vh] bg-[#1A1014] border border-rose-900/70 sm:rounded-2xl rounded-t-2xl flex flex-col overflow-hidden">
+      <div className="w-full sm:max-w-3xl h-[92vh] sm:h-[92vh] bg-[#1A1014] border border-rose-900/70 sm:rounded-2xl rounded-t-2xl flex flex-col overflow-hidden">
         <div className="shrink-0 px-4 sm:px-6 py-4 border-b border-rose-900/60 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2 min-w-0">
             <Biohazard className="w-4 h-4 text-rose-300 shrink-0" />
@@ -52,14 +52,14 @@ export const PlaguePanel: React.FC<PlaguePanelProps> = ({
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-4 space-y-4">
-          <p className="text-sm text-rose-100 leading-relaxed">
+        <div className="flex-1 min-h-0 flex flex-col px-4 sm:px-6 py-3 gap-2">
+          <p className="shrink-0 text-sm text-rose-100 leading-relaxed">
             {zh
               ? '瘟疫在假日同時籠罩兩岸。這隻巨大異形有固定血量，每次打擊都會扣血。血量打光後，各地控制度會全部恢復正常。'
               : '瘟疫在假日同时笼罩两岸。这只巨大异形有固定血量，每次打击都会扣血。血量打光后，各地控制度会全部恢复正常。'}
           </p>
 
-          <div className="grid grid-cols-3 gap-2 text-center">
+          <div className="shrink-0 grid grid-cols-3 gap-2 text-center">
             <div className="rounded-lg bg-[#24151a] border border-rose-900/50 px-2 py-2">
               <div className="text-[11px] text-rose-200">{zh ? '剩餘' : '剩余'}</div>
               <div className="text-sm font-semibold text-white">{remainingLabel}</div>
@@ -76,29 +76,29 @@ export const PlaguePanel: React.FC<PlaguePanelProps> = ({
             </div>
           </div>
 
-          <div className="h-2 rounded-full bg-slate-800 overflow-hidden">
+          <div className="shrink-0 h-2 rounded-full bg-slate-800 overflow-hidden">
             <div className="h-full bg-rose-500" style={{ width: `${hpPct}%` }} />
           </div>
 
-          <p className="text-xs text-slate-400">
+          <p className="shrink-0 text-xs text-slate-400">
             {zh
               ? `每次打擊消耗 ${PLAGUE_HIT_SUPPLY} 糧餉，並造成 ${PLAGUE_HIT_DAMAGE} 傷害。已打擊 ${hits} 次。人類感染 ${infectionPct}%。`
               : `每次打击消耗 ${PLAGUE_HIT_SUPPLY} 粮饷，并造成 ${PLAGUE_HIT_DAMAGE} 伤害。已打击 ${hits} 次。人类感染 ${infectionPct}%。`}
           </p>
 
-          {lastReward && <p className="text-sm text-amber-200">{lastReward}</p>}
+          <p className="shrink-0 min-h-5 text-sm text-amber-200">{lastReward}</p>
 
           <button
             type="button"
             onClick={onHit}
             disabled={hp <= 0}
             aria-label={zh ? '異形' : '异形'}
-            className="relative block w-full overflow-hidden rounded-2xl border border-rose-800/70 bg-[#12080b] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+            className="relative flex-1 min-h-0 block w-full overflow-hidden rounded-2xl border border-rose-800/70 bg-[#12080b] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
           >
             <img
               src={ALIEN_IMAGE}
               alt={zh ? '巨大異形' : '巨大异形'}
-              className="block w-full max-h-[62vh] object-contain object-center bg-[#12080b]"
+              className="absolute inset-0 h-full w-full object-contain object-center bg-[#12080b]"
             />
             <span className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/80 to-transparent px-4 py-3 text-sm font-semibold text-rose-50">
               {zh ? '點擊巨大異形' : '点击巨大异形'}
