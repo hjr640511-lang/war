@@ -1,0 +1,496 @@
+{
+  "entities": {
+    "PlayerProfile": {
+      "title": "PlayerProfile",
+      "description": "Public tactical commander profile, resources, troops, personal cooldown, and combat power (no PII).",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "faction": {
+          "type": "string",
+          "enum": ["TW", "CN"]
+        },
+        "allianceId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "allianceTag": {
+          "type": "string",
+          "maxLength": 8
+        },
+        "gold": { "type": "number" },
+        "steel": { "type": "number" },
+        "supply": { "type": "number" },
+        "gems": { "type": "number" },
+        "speedups": { "type": "number" },
+        "infantry": { "type": "number" },
+        "armored": { "type": "number" },
+        "specOps": { "type": "number" },
+        "missiles": { "type": "number" },
+        "stealthWings": { "type": "number" },
+        "power": { "type": "number" },
+        "captures": { "type": "number" },
+        "attackCooldownUntil": { "type": "number" },
+        "lastResourceTick": { "type": "number" },
+        "lang": {
+          "type": "string",
+          "enum": ["zh-TW", "zh-CN"]
+        },
+        "visibility": {
+          "type": "string",
+          "enum": ["public"]
+        },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "faction",
+        "allianceId",
+        "allianceTag",
+        "gold",
+        "steel",
+        "supply",
+        "gems",
+        "speedups",
+        "infantry",
+        "armored",
+        "specOps",
+        "missiles",
+        "stealthWings",
+        "power",
+        "captures",
+        "attackCooldownUntil",
+        "lastResourceTick",
+        "lang",
+        "visibility",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "TerritoryState": {
+      "title": "TerritoryState",
+      "description": "Live ownership, control HP, garrison strength, and buildings for a Cross-Strait administrative region.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "faction": {
+          "type": "string",
+          "enum": ["TW", "CN"]
+        },
+        "originalFaction": {
+          "type": "string",
+          "enum": ["TW", "CN"]
+        },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "ownerName": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "allianceId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "allianceTag": {
+          "type": "string",
+          "maxLength": 8
+        },
+        "controlHp": { "type": "number" },
+        "maxHp": { "type": "number" },
+        "garrisonPower": { "type": "number" },
+        "garrisonCount": { "type": "number" },
+        "garrisonOwnerUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "garrisonOwnerName": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "bFinanceLv": { "type": "number" },
+        "bFoundryLv": { "type": "number" },
+        "bDepotLv": { "type": "number" },
+        "bFortressLv": { "type": "number" },
+        "buildingType": {
+          "type": "string",
+          "enum": ["", "finance", "foundry", "depot", "fortress"]
+        },
+        "buildingCompletesAt": { "type": "number" },
+        "visibility": {
+          "type": "string",
+          "enum": ["public"]
+        },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "faction",
+        "originalFaction",
+        "ownerUid",
+        "ownerName",
+        "allianceId",
+        "allianceTag",
+        "controlHp",
+        "maxHp",
+        "garrisonPower",
+        "garrisonCount",
+        "garrisonOwnerUid",
+        "garrisonOwnerName",
+        "bFinanceLv",
+        "bFoundryLv",
+        "bDepotLv",
+        "bFortressLv",
+        "buildingType",
+        "buildingCompletesAt",
+        "visibility",
+        "updatedAt"
+      ]
+    },
+    "Alliance": {
+      "title": "Alliance",
+      "description": "Faction-bound strategic alliance coordinating joint campaigns.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 24
+        },
+        "tag": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 6
+        },
+        "faction": {
+          "type": "string",
+          "enum": ["TW", "CN"]
+        },
+        "leaderUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "leaderName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "manifesto": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "memberCount": { "type": "number" },
+        "totalPower": { "type": "number" },
+        "visibility": {
+          "type": "string",
+          "enum": ["public"]
+        },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "name",
+        "tag",
+        "faction",
+        "leaderUid",
+        "leaderName",
+        "manifesto",
+        "memberCount",
+        "totalPower",
+        "visibility",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AllianceMember": {
+      "title": "AllianceMember",
+      "description": "Member record stored under alliances/{allianceId}/members/{memberId}.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "role": {
+          "type": "string",
+          "enum": ["leader", "officer", "member"]
+        },
+        "power": { "type": "number" },
+        "visibility": {
+          "type": "string",
+          "enum": ["public"]
+        },
+        "joinedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "role", "power", "visibility", "joinedAt"]
+    },
+    "JointCampaign": {
+      "title": "JointCampaign",
+      "description": "Alliance-coordinated large-scale campaign targeting an enemy administrative region.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "allianceId": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "allianceName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 24
+        },
+        "allianceTag": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 6
+        },
+        "faction": {
+          "type": "string",
+          "enum": ["TW", "CN"]
+        },
+        "launcherUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "launcherName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "targetTerritoryId": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "targetNameTw": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "targetNameCn": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "status": {
+          "type": "string",
+          "enum": ["rallying", "completed", "cancelled"]
+        },
+        "rallyPower": { "type": "number" },
+        "participantCount": { "type": "number" },
+        "rallyEndsAt": { "type": "number" },
+        "visibility": {
+          "type": "string",
+          "enum": ["public"]
+        },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "allianceId",
+        "allianceName",
+        "allianceTag",
+        "faction",
+        "launcherUid",
+        "launcherName",
+        "targetTerritoryId",
+        "targetNameTw",
+        "targetNameCn",
+        "status",
+        "rallyPower",
+        "participantCount",
+        "rallyEndsAt",
+        "visibility",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CampaignPledge": {
+      "title": "CampaignPledge",
+      "description": "Allied player troop pledge toward a joint campaign.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "allianceId": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "powerContributed": { "type": "number" },
+        "visibility": {
+          "type": "string",
+          "enum": ["public"]
+        },
+        "pledgedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "allianceId", "powerContributed", "visibility", "pledgedAt"]
+    },
+    "BattleReport": {
+      "title": "BattleReport",
+      "description": "Immutable live battle report log entry.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "type": {
+          "type": "string",
+          "enum": ["attack", "capture", "defense", "campaign", "build"]
+        },
+        "territoryId": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "territoryNameTw": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "territoryNameCn": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "attackerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "attackerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "attackerFaction": {
+          "type": "string",
+          "enum": ["TW", "CN"]
+        },
+        "allianceTag": {
+          "type": "string",
+          "maxLength": 8
+        },
+        "defenderFaction": {
+          "type": "string",
+          "enum": ["TW", "CN"]
+        },
+        "damage": { "type": "number" },
+        "remainingHp": { "type": "number" },
+        "captured": { "type": "boolean" },
+        "visibility": {
+          "type": "string",
+          "enum": ["public"]
+        },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "type",
+        "territoryId",
+        "territoryNameTw",
+        "territoryNameCn",
+        "attackerUid",
+        "attackerName",
+        "attackerFaction",
+        "allianceTag",
+        "defenderFaction",
+        "damage",
+        "remainingHp",
+        "captured",
+        "visibility",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/players/{playerId}": {
+      "schema": { "$ref": "#/entities/PlayerProfile" },
+      "description": "Public commander profiles and combat statistics (no PII)."
+    },
+    "/territories/{territoryId}": {
+      "schema": { "$ref": "#/entities/TerritoryState" },
+      "description": "Shared live territory ownership, garrisons, and buildings."
+    },
+    "/alliances/{allianceId}": {
+      "schema": { "$ref": "#/entities/Alliance" },
+      "description": "Strategic alliances per faction."
+    },
+    "/alliances/{allianceId}/members/{memberId}": {
+      "schema": { "$ref": "#/entities/AllianceMember" },
+      "description": "Alliance roster subcollection."
+    },
+    "/campaigns/{campaignId}": {
+      "schema": { "$ref": "#/entities/JointCampaign" },
+      "description": "Coordinated alliance joint campaigns."
+    },
+    "/campaigns/{campaignId}/pledges/{pledgeId}": {
+      "schema": { "$ref": "#/entities/CampaignPledge" },
+      "description": "Allied troop pledges for a joint campaign."
+    },
+    "/battle_reports/{reportId}": {
+      "schema": { "$ref": "#/entities/BattleReport" },
+      "description": "Immutable live battle log entries."
+    }
+  }
+}

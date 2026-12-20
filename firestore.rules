@@ -1,0 +1,447 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net: Default deny everything unless explicitly allowed
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidFaction(f) {
+      return f in ['TW', 'CN'];
+    }
+
+    function isValidLang(l) {
+      return l in ['zh-TW', 'zh-CN'];
+    }
+
+    function isNonNegNumber(n, maxVal) {
+      return n is number && n >= 0 && n <= maxVal;
+    }
+
+    // --- Entity Validation Blueprints ---
+    function isValidPlayer(data) {
+      return data.keys().hasAll([
+        'uid', 'displayName', 'faction', 'allianceId', 'allianceTag',
+        'gold', 'steel', 'supply', 'gems', 'speedups',
+        'infantry', 'armored', 'specOps', 'missiles', 'stealthWings',
+        'power', 'captures', 'attackCooldownUntil', 'lastResourceTick',
+        'lang', 'visibility', 'createdAt', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'uid', 'displayName', 'faction', 'allianceId', 'allianceTag',
+        'gold', 'steel', 'supply', 'gems', 'speedups',
+        'infantry', 'armored', 'specOps', 'missiles', 'stealthWings',
+        'power', 'captures', 'attackCooldownUntil', 'lastResourceTick',
+        'lang', 'visibility', 'createdAt', 'updatedAt'
+      ])
+      && isValidId(data.uid)
+      && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 32
+      && isValidFaction(data.faction)
+      && data.allianceId is string && data.allianceId.size() <= 128
+      && data.allianceTag is string && data.allianceTag.size() <= 8
+      && isNonNegNumber(data.gold, 99999999)
+      && isNonNegNumber(data.steel, 99999999)
+      && isNonNegNumber(data.supply, 99999999)
+      && isNonNegNumber(data.gems, 9999999)
+      && isNonNegNumber(data.speedups, 9999)
+      && isNonNegNumber(data.infantry, 999999)
+      && isNonNegNumber(data.armored, 999999)
+      && isNonNegNumber(data.specOps, 99999)
+      && isNonNegNumber(data.missiles, 99999)
+      && isNonNegNumber(data.stealthWings, 99999)
+      && isNonNegNumber(data.power, 999999999)
+      && isNonNegNumber(data.captures, 999999)
+      && isNonNegNumber(data.attackCooldownUntil, 9999999999999)
+      && isNonNegNumber(data.lastResourceTick, 9999999999999)
+      && isValidLang(data.lang)
+      && data.visibility == 'public'
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidTerritory(data) {
+      return data.keys().hasAll([
+        'id', 'faction', 'originalFaction', 'ownerUid', 'ownerName',
+        'allianceId', 'allianceTag', 'controlHp', 'maxHp',
+        'garrisonPower', 'garrisonCount', 'garrisonOwnerUid', 'garrisonOwnerName',
+        'bFinanceLv', 'bFoundryLv', 'bDepotLv', 'bFortressLv',
+        'buildingType', 'buildingCompletesAt', 'visibility', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'id', 'faction', 'originalFaction', 'ownerUid', 'ownerName',
+        'allianceId', 'allianceTag', 'controlHp', 'maxHp',
+        'garrisonPower', 'garrisonCount', 'garrisonOwnerUid', 'garrisonOwnerName',
+        'bFinanceLv', 'bFoundryLv', 'bDepotLv', 'bFortressLv',
+        'buildingType', 'buildingCompletesAt', 'visibility', 'updatedAt'
+      ])
+      && isValidId(data.id)
+      && isValidFaction(data.faction)
+      && isValidFaction(data.originalFaction)
+      && data.ownerUid is string && data.ownerUid.size() <= 128
+      && data.ownerName is string && data.ownerName.size() <= 32
+      && data.allianceId is string && data.allianceId.size() <= 128
+      && data.allianceTag is string && data.allianceTag.size() <= 8
+      && isNonNegNumber(data.controlHp, 5000)
+      && data.maxHp is number && data.maxHp >= 100 && data.maxHp <= 5000
+      && data.controlHp <= data.maxHp
+      && isNonNegNumber(data.garrisonPower, 9999999)
+      && isNonNegNumber(data.garrisonCount, 999999)
+      && data.garrisonOwnerUid is string && data.garrisonOwnerUid.size() <= 128
+      && data.garrisonOwnerName is string && data.garrisonOwnerName.size() <= 32
+      && isNonNegNumber(data.bFinanceLv, 5)
+      && isNonNegNumber(data.bFoundryLv, 5)
+      && isNonNegNumber(data.bDepotLv, 5)
+      && isNonNegNumber(data.bFortressLv, 5)
+      && data.buildingType in ['', 'finance', 'foundry', 'depot', 'fortress']
+      && isNonNegNumber(data.buildingCompletesAt, 9999999999999)
+      && data.visibility == 'public'
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidAlliance(data) {
+      return data.keys().hasAll([
+        'id', 'name', 'tag', 'faction', 'leaderUid', 'leaderName',
+        'manifesto', 'memberCount', 'totalPower', 'visibility', 'createdAt', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'id', 'name', 'tag', 'faction', 'leaderUid', 'leaderName',
+        'manifesto', 'memberCount', 'totalPower', 'visibility', 'createdAt', 'updatedAt'
+      ])
+      && isValidId(data.id)
+      && data.name is string && data.name.size() >= 2 && data.name.size() <= 24
+      && data.tag is string && data.tag.size() >= 1 && data.tag.size() <= 6
+      && isValidFaction(data.faction)
+      && isValidId(data.leaderUid)
+      && data.leaderName is string && data.leaderName.size() >= 1 && data.leaderName.size() <= 32
+      && data.manifesto is string && data.manifesto.size() <= 120
+      && data.memberCount is number && data.memberCount >= 1 && data.memberCount <= 200
+      && isNonNegNumber(data.totalPower, 9999999999)
+      && data.visibility == 'public'
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidAllianceMember(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'role', 'power', 'visibility', 'joinedAt'])
+      && data.keys().hasOnly(['uid', 'displayName', 'role', 'power', 'visibility', 'joinedAt'])
+      && isValidId(data.uid)
+      && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 32
+      && data.role in ['leader', 'officer', 'member']
+      && isNonNegNumber(data.power, 999999999)
+      && data.visibility == 'public'
+      && data.joinedAt is timestamp;
+    }
+
+    function isValidCampaign(data) {
+      return data.keys().hasAll([
+        'id', 'allianceId', 'allianceName', 'allianceTag', 'faction',
+        'launcherUid', 'launcherName', 'targetTerritoryId',
+        'targetNameTw', 'targetNameCn', 'status', 'rallyPower',
+        'participantCount', 'rallyEndsAt', 'visibility', 'createdAt', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'id', 'allianceId', 'allianceName', 'allianceTag', 'faction',
+        'launcherUid', 'launcherName', 'targetTerritoryId',
+        'targetNameTw', 'targetNameCn', 'status', 'rallyPower',
+        'participantCount', 'rallyEndsAt', 'visibility', 'createdAt', 'updatedAt'
+      ])
+      && isValidId(data.id)
+      && isValidId(data.allianceId)
+      && data.allianceName is string && data.allianceName.size() >= 2 && data.allianceName.size() <= 24
+      && data.allianceTag is string && data.allianceTag.size() >= 1 && data.allianceTag.size() <= 6
+      && isValidFaction(data.faction)
+      && isValidId(data.launcherUid)
+      && data.launcherName is string && data.launcherName.size() >= 1 && data.launcherName.size() <= 32
+      && isValidId(data.targetTerritoryId)
+      && data.targetNameTw is string && data.targetNameTw.size() >= 1 && data.targetNameTw.size() <= 32
+      && data.targetNameCn is string && data.targetNameCn.size() >= 1 && data.targetNameCn.size() <= 32
+      && data.status in ['rallying', 'completed', 'cancelled']
+      && isNonNegNumber(data.rallyPower, 999999999)
+      && data.participantCount is number && data.participantCount >= 1 && data.participantCount <= 200
+      && isNonNegNumber(data.rallyEndsAt, 9999999999999)
+      && data.visibility == 'public'
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidCampaignPledge(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'allianceId', 'powerContributed', 'visibility', 'pledgedAt'])
+      && data.keys().hasOnly(['uid', 'displayName', 'allianceId', 'powerContributed', 'visibility', 'pledgedAt'])
+      && isValidId(data.uid)
+      && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 32
+      && isValidId(data.allianceId)
+      && isNonNegNumber(data.powerContributed, 99999999)
+      && data.visibility == 'public'
+      && data.pledgedAt is timestamp;
+    }
+
+    function isValidBattleReport(data) {
+      return data.keys().hasAll([
+        'id', 'type', 'territoryId', 'territoryNameTw', 'territoryNameCn',
+        'attackerUid', 'attackerName', 'attackerFaction', 'allianceTag',
+        'defenderFaction', 'damage', 'remainingHp', 'captured', 'visibility', 'createdAt'
+      ]) && data.keys().hasOnly([
+        'id', 'type', 'territoryId', 'territoryNameTw', 'territoryNameCn',
+        'attackerUid', 'attackerName', 'attackerFaction', 'allianceTag',
+        'defenderFaction', 'damage', 'remainingHp', 'captured', 'visibility', 'createdAt'
+      ])
+      && isValidId(data.id)
+      && data.type in ['attack', 'capture', 'defense', 'campaign', 'build']
+      && isValidId(data.territoryId)
+      && data.territoryNameTw is string && data.territoryNameTw.size() >= 1 && data.territoryNameTw.size() <= 32
+      && data.territoryNameCn is string && data.territoryNameCn.size() >= 1 && data.territoryNameCn.size() <= 32
+      && isValidId(data.attackerUid)
+      && data.attackerName is string && data.attackerName.size() >= 1 && data.attackerName.size() <= 32
+      && isValidFaction(data.attackerFaction)
+      && data.allianceTag is string && data.allianceTag.size() <= 8
+      && isValidFaction(data.defenderFaction)
+      && isNonNegNumber(data.damage, 999999)
+      && isNonNegNumber(data.remainingHp, 5000)
+      && data.captured is bool
+      && data.visibility == 'public'
+      && data.createdAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+
+    // 1. Players (Public game state only; zero PII)
+    match /players/{playerId} {
+      allow get: if isValidId(playerId) && existing().visibility == 'public';
+      allow list: if existing().visibility == 'public';
+      allow create: if isVerifiedUser()
+        && isValidId(playerId)
+        && playerId == request.auth.uid
+        && isValidPlayer(incoming())
+        && incoming().uid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(playerId)
+        && playerId == request.auth.uid
+        && isValidPlayer(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'faction', 'allianceId', 'allianceTag',
+          'gold', 'steel', 'supply', 'gems', 'speedups',
+          'infantry', 'armored', 'specOps', 'missiles', 'stealthWings',
+          'power', 'captures', 'attackCooldownUntil', 'lastResourceTick',
+          'lang', 'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+
+    // 2. Territories (Shared live Cross-Strait administrative regions)
+    match /territories/{territoryId} {
+      allow get: if isValidId(territoryId) && existing().visibility == 'public';
+      allow list: if existing().visibility == 'public';
+      allow create: if isVerifiedUser()
+        && isValidId(territoryId)
+        && isValidTerritory(incoming())
+        && incoming().id == territoryId
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(territoryId)
+        && isValidTerritory(incoming())
+        && incoming().id == existing().id
+        && incoming().originalFaction == existing().originalFaction
+        && incoming().updatedAt == request.time
+        && (
+          // Action A: Attack / Capture / Counterattack combat resolution
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'faction', 'ownerUid', 'ownerName', 'allianceId', 'allianceTag',
+            'controlHp', 'garrisonPower', 'garrisonCount', 'garrisonOwnerUid',
+            'garrisonOwnerName', 'updatedAt'
+          ])
+          ||
+          // Action B: Friendly Garrison Deployment / Recall
+          (
+            incoming().faction == existing().faction
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'garrisonPower', 'garrisonCount', 'garrisonOwnerUid', 'garrisonOwnerName', 'updatedAt'
+            ])
+          )
+          ||
+          // Action C: Friendly Building Construction / Completion / Speed-up
+          (
+            incoming().faction == existing().faction
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'maxHp', 'controlHp', 'bFinanceLv', 'bFoundryLv', 'bDepotLv',
+              'bFortressLv', 'buildingType', 'buildingCompletesAt', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if false;
+    }
+
+    // 3. Alliances & Members Subcollection
+    match /alliances/{allianceId} {
+      allow get: if isValidId(allianceId) && existing().visibility == 'public';
+      allow list: if existing().visibility == 'public';
+      allow create: if isVerifiedUser()
+        && isValidId(allianceId)
+        && isValidAlliance(incoming())
+        && incoming().id == allianceId
+        && incoming().leaderUid == request.auth.uid
+        && incoming().memberCount == 1
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(allianceId)
+        && isValidAlliance(incoming())
+        && incoming().id == existing().id
+        && incoming().faction == existing().faction
+        && incoming().leaderUid == existing().leaderUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action A: Leader edits name / manifesto
+          (
+            existing().leaderUid == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'manifesto', 'updatedAt'])
+          )
+          ||
+          // Action B: Member join / leave / power sync (strict +/-1 member delta)
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['memberCount', 'totalPower', 'updatedAt'])
+            && incoming().memberCount >= existing().memberCount - 1
+            && incoming().memberCount <= existing().memberCount + 1
+          )
+        );
+      allow delete: if isVerifiedUser()
+        && isValidId(allianceId)
+        && existing().leaderUid == request.auth.uid
+        && existing().memberCount <= 1;
+
+      match /members/{memberId} {
+        allow get: if isValidId(allianceId) && isValidId(memberId) && existing().visibility == 'public';
+        allow list: if isValidId(allianceId) && existing().visibility == 'public';
+        allow create: if isVerifiedUser()
+          && isValidId(allianceId)
+          && isValidId(memberId)
+          && memberId == request.auth.uid
+          && isValidAllianceMember(incoming())
+          && incoming().uid == request.auth.uid
+          && incoming().joinedAt == request.time
+          && (
+            (
+              incoming().role == 'leader'
+              && getAfter(/databases/$(database)/documents/alliances/$(allianceId)).data.leaderUid == request.auth.uid
+            )
+            ||
+            (
+              incoming().role == 'member'
+              && exists(/databases/$(database)/documents/alliances/$(allianceId))
+            )
+          );
+        allow update: if isVerifiedUser()
+          && isValidId(allianceId)
+          && isValidId(memberId)
+          && memberId == request.auth.uid
+          && isValidAllianceMember(incoming())
+          && incoming().uid == existing().uid
+          && incoming().role == existing().role
+          && incoming().joinedAt == existing().joinedAt
+          && exists(/databases/$(database)/documents/alliances/$(allianceId))
+          && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'power']);
+        allow delete: if isVerifiedUser()
+          && isValidId(allianceId)
+          && isValidId(memberId)
+          && (
+            memberId == request.auth.uid
+            || get(/databases/$(database)/documents/alliances/$(allianceId)).data.leaderUid == request.auth.uid
+          );
+      }
+    }
+
+    // 4. Joint Campaigns & Pledges Subcollection (Terminal State Locked)
+    match /campaigns/{campaignId} {
+      allow get: if isValidId(campaignId) && existing().visibility == 'public';
+      allow list: if existing().visibility == 'public';
+      allow create: if isVerifiedUser()
+        && isValidId(campaignId)
+        && isValidCampaign(incoming())
+        && incoming().id == campaignId
+        && incoming().launcherUid == request.auth.uid
+        && incoming().status == 'rallying'
+        && incoming().participantCount == 1
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/alliances/$(incoming().allianceId)/members/$(request.auth.uid));
+      allow update: if isVerifiedUser()
+        && isValidId(campaignId)
+        && isValidCampaign(incoming())
+        && existing().status == 'rallying'
+        && incoming().id == existing().id
+        && incoming().allianceId == existing().allianceId
+        && incoming().launcherUid == existing().launcherUid
+        && incoming().faction == existing().faction
+        && incoming().targetTerritoryId == existing().targetTerritoryId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/alliances/$(existing().allianceId)/members/$(request.auth.uid))
+        && (
+          // Action A: Ally pledges rally power
+          (
+            incoming().status == 'rallying'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['rallyPower', 'participantCount', 'updatedAt'])
+          )
+          ||
+          // Action B: Execute or cancel campaign (transitions to terminal state)
+          (
+            incoming().status in ['completed', 'cancelled']
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'rallyPower', 'participantCount', 'updatedAt'])
+          )
+        );
+      allow delete: if false;
+
+      match /pledges/{pledgeId} {
+        allow get: if isValidId(campaignId) && isValidId(pledgeId) && existing().visibility == 'public';
+        allow list: if isValidId(campaignId) && existing().visibility == 'public';
+        allow create: if isVerifiedUser()
+          && isValidId(campaignId)
+          && isValidId(pledgeId)
+          && pledgeId == request.auth.uid
+          && isValidCampaignPledge(incoming())
+          && incoming().uid == request.auth.uid
+          && incoming().pledgedAt == request.time
+          && get(/databases/$(database)/documents/campaigns/$(campaignId)).data.status == 'rallying'
+          && get(/databases/$(database)/documents/campaigns/$(campaignId)).data.allianceId == incoming().allianceId
+          && exists(/databases/$(database)/documents/alliances/$(incoming().allianceId)/members/$(request.auth.uid));
+        allow update, delete: if false;
+      }
+    }
+
+    // 5. Battle Reports (Immutable Append-Only Live Feed)
+    match /battle_reports/{reportId} {
+      allow get: if isValidId(reportId) && existing().visibility == 'public';
+      allow list: if existing().visibility == 'public';
+      allow create: if isVerifiedUser()
+        && isValidId(reportId)
+        && isValidBattleReport(incoming())
+        && incoming().id == reportId
+        && incoming().attackerUid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+  }
+}

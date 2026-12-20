@@ -1,0 +1,1810 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  limit,
+  onSnapshot,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  where,
+  writeBatch,
+} from 'firebase/firestore';
+import {
+  Clock,
+  FastForward,
+  Flame,
+  Gem,
+  LogIn,
+  LogOut,
+  Map,
+  ScrollText,
+  ShoppingBag,
+  Trophy,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
+import { AlliancePanel } from './components/AlliancePanel';
+import { FactionSetupModal } from './components/FactionSetupModal';
+import { LeaderboardPanel } from './components/LeaderboardPanel';
+import { ReportsPanel } from './components/ReportsPanel';
+import { ShopPanel } from './components/ShopPanel';
+import { StraitMap } from './components/StraitMap';
+import { TerritoryInspector } from './components/TerritoryInspector';
+import {
+  BUILDINGS,
+  computeAttackDamage,
+  computePlayerCombatPower,
+  computePlayerRates,
+  getBuildingLevel,
+  getBuildingUpgradeCost,
+  type EliteUnitPack,
+  type RechargePack,
+} from './data/gameConfig';
+import { t } from './data/i18n';
+import {
+  createDefaultTerritoryState,
+  getAttackEligibility,
+  isTerritoryUnlocked,
+  TERRITORIES,
+  TERRITORY_META_MAP,
+} from './data/territories';
+import { tacticalAudio } from './lib/audio';
+import {
+  auth,
+  db,
+  googleProvider,
+  handleFirestoreError,
+  OperationType,
+} from './lib/firebase';
+import type {
+  ActiveTab,
+  Alliance,
+  BattleReport,
+  BuildingKey,
+  Faction,
+  JointCampaign,
+  Lang,
+  PlayerProfile,
+  StrikeEffect,
+  TerritoryState,
+} from './types/game';
+
+const LOCAL_PROFILE_KEY = 'strait_war_local_profile_v1';
+const LOCAL_LANG_KEY = 'strait_war_lang_v1';
+
+function buildInitialTerritories(): Record<string, TerritoryState> {
+  const out: Record<string, TerritoryState> = {};
+  for (const meta of TERRITORIES) {
+    out[meta.id] = createDefaultTerritoryState(meta);
+  }
+  return out;
+}
+
+function makeDefaultPlayer(
+  uid: string,
+  displayName: string,
+  faction: Faction,
+  lang: Lang
+): PlayerProfile {
+  const base: PlayerProfile = {
+    uid,
+    displayName: displayName.slice(0, 32) || '指揮官',
+    faction,
+    allianceId: '',
+    allianceTag: '',
+    gold: 1200,
+    steel: 850,
+    supply: 900,
+    gems: 240,
+    speedups: 4,
+    infantry: 60,
+    armored: 15,
+    specOps: 0,
+    missiles: 0,
+    stealthWings: 0,
+    power: 315,
+    captures: 0,
+    attackCooldownUntil: 0,
+    lastResourceTick: Date.now(),
+    lang,
+    visibility: 'public',
+    createdAt: null,
+    updatedAt: null,
+  };
+  base.power = computePlayerCombatPower(base);
+  return base;
+}
+
+function makeId(prefix: string): string {
+  return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+}
+
+export default function App() {
+  const [lang, setLang] = useState<Lang>(() => {
+    const saved = typeof window !== 'undefined' ? localStorage.getItem(LOCAL_LANG_KEY) : null;
+    return saved === 'zh-CN' ? 'zh-CN' : 'zh-TW';
+  });
+  const [activeTab, setActiveTab] = useState<ActiveTab>('map');
+  const [muted, setMuted] = useState(false);
+
+  // Auth state
+  const [authUser, setAuthUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [needsSetup, setNeedsSetup] = useState(false);
+
+  // Core game entities
+  const [player, setPlayer] = useState<PlayerProfile>(() => {
+    if (typeof window !== 'undefined') {
+      try {
+        const raw = localStorage.getItem(LOCAL_PROFILE_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw) as PlayerProfile;
+          if (parsed && parsed.uid && parsed.faction) {
+            return { ...parsed, lastResourceTick: Date.now() };
+          }
+        }
+      } catch {
+        // ignore local storage parse error
+      }
+    }
+    return makeDefaultPlayer('guest_commander', '前線指揮官', 'TW', 'zh-TW');
+  });
+
+  const [territories, setTerritories] = useState<Record<string, TerritoryState>>(
+    buildInitialTerritories
+  );
+  const [allPlayers, setAllPlayers] = useState<PlayerProfile[]>([]);
+  const [alliances, setAlliances] = useState<Alliance[]>([]);
+  const [campaigns, setCampaigns] = useState<JointCampaign[]>([]);
+  const [reports, setReports] = useState<BattleReport[]>([]);
+
+  // Map selection & UI feedback
+  const [selectedId, setSelectedId] = useState<string | null>('tw_taipei');
+  const [mobileInspectorOpen, setMobileInspectorOpen] = useState(false);
+  const [focusTrigger, setFocusTrigger] = useState<{ id: string; nonce: number } | null>(null);
+  const [strikes, setStrikes] = useState<StrikeEffect[]>([]);
+  const [toast, setToast] = useState<{ id: number; text: string; tone: 'info' | 'success' | 'warn' } | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  const completedBuildIdsRef = useRef<Set<string>>(new Set());
+
+  const showToast = useCallback((text: string, tone: 'info' | 'success' | 'warn' = 'info') => {
+    const id = Date.now();
+    setToast({ id, text, tone });
+    setTimeout(() => {
+      setToast((prev) => (prev && prev.id === id ? null : prev));
+    }, 3400);
+  }, []);
+
+  const handleChangeLang = useCallback((nextLang: Lang) => {
+    setLang(nextLang);
+    localStorage.setItem(LOCAL_LANG_KEY, nextLang);
+    setPlayer((prev) => ({ ...prev, lang: nextLang }));
+  }, []);
+
+  const toggleMute = () => {
+    setMuted((prev) => {
+      tacticalAudio.muted = !prev;
+      return !prev;
+    });
+  };
+
+  // Show setup screen if first visit as guest
+  useEffect(() => {
+    const saved = localStorage.getItem(LOCAL_PROFILE_KEY);
+    if (!saved && authReady && !authUser) {
+      setNeedsSetup(true);
+    }
+  }, [authReady, authUser]);
+
+  // Subscribe to Firebase Auth
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, async (user) => {
+      setAuthUser(user);
+      setAuthReady(true);
+      if (user) {
+        try {
+          const ref = doc(db, 'players', user.uid);
+          const snap = await getDoc(ref);
+          if (snap.exists()) {
+            const data = snap.data() as PlayerProfile;
+            setPlayer({
+              ...data,
+              lastResourceTick: Date.now(),
+            });
+            setLang(data.lang === 'zh-CN' ? 'zh-CN' : 'zh-TW');
+            setNeedsSetup(false);
+          } else {
+            setNeedsSetup(true);
+          }
+        } catch (err) {
+          console.error('Failed loading player doc:', err);
+        }
+      }
+    });
+    return unsub;
+  }, []);
+
+  // Persist guest profile locally
+  useEffect(() => {
+    if (!authUser) {
+      try {
+        localStorage.setItem(LOCAL_PROFILE_KEY, JSON.stringify(player));
+      } catch {
+        // ignore quota errors
+      }
+    }
+  }, [player, authUser]);
+
+  // Live Firestore subscriptions (public game collections bounded with where + limit)
+  useEffect(() => {
+    if (!authReady) return;
+
+    const unsubTerritories = onSnapshot(
+      query(collection(db, 'territories'), where('visibility', '==', 'public'), limit(80)),
+      (snap) => {
+        setTerritories((prev) => {
+          const next = { ...prev };
+          snap.forEach((docSnap) => {
+            const data = docSnap.data() as TerritoryState;
+            if (TERRITORY_META_MAP[data.id]) {
+              next[data.id] = data;
+            }
+          });
+          return next;
+        });
+      },
+      (err) => {
+        console.warn('Territories listener warning:', err.message);
+      }
+    );
+
+    const unsubPlayers = onSnapshot(
+      query(collection(db, 'players'), where('visibility', '==', 'public'), limit(50)),
+      (snap) => {
+        const list: PlayerProfile[] = [];
+        snap.forEach((d) => list.push(d.data() as PlayerProfile));
+        setAllPlayers(list);
+      },
+      (err) => {
+        console.warn('Players listener warning:', err.message);
+      }
+    );
+
+    const unsubAlliances = onSnapshot(
+      query(collection(db, 'alliances'), where('visibility', '==', 'public'), limit(40)),
+      (snap) => {
+        const list: Alliance[] = [];
+        snap.forEach((d) => list.push(d.data() as Alliance));
+        setAlliances(list);
+      },
+      (err) => {
+        console.warn('Alliances listener warning:', err.message);
+      }
+    );
+
+    const unsubCampaigns = onSnapshot(
+      query(collection(db, 'campaigns'), where('visibility', '==', 'public'), limit(30)),
+      (snap) => {
+        const list: JointCampaign[] = [];
+        snap.forEach((d) => list.push(d.data() as JointCampaign));
+        list.sort((a, b) => b.rallyEndsAt - a.rallyEndsAt);
+        setCampaigns(list);
+      },
+      (err) => {
+        console.warn('Campaigns listener warning:', err.message);
+      }
+    );
+
+    const unsubReports = onSnapshot(
+      query(collection(db, 'battle_reports'), where('visibility', '==', 'public'), limit(40)),
+      (snap) => {
+        const list: BattleReport[] = [];
+        snap.forEach((d) => list.push(d.data() as BattleReport));
+        list.sort((a, b) => {
+          const ta =
+            typeof a.createdAt === 'number'
+              ? a.createdAt
+              : a.createdAt && typeof a.createdAt === 'object' && 'toMillis' in a.createdAt
+                ? a.createdAt.toMillis()
+                : 0;
+          const tb =
+            typeof b.createdAt === 'number'
+              ? b.createdAt
+              : b.createdAt && typeof b.createdAt === 'object' && 'toMillis' in b.createdAt
+                ? b.createdAt.toMillis()
+                : 0;
+          return tb - ta;
+        });
+        setReports(list);
+      },
+      (err) => {
+        console.warn('Reports listener warning:', err.message);
+      }
+    );
+
+    return () => {
+      unsubTerritories();
+      unsubPlayers();
+      unsubAlliances();
+      unsubCampaigns();
+      unsubReports();
+    };
+  }, [authReady]);
+
+  // Resource rates derived from controlled territories & buildings
+  const rates = useMemo(
+    () => computePlayerRates(player, territories, TERRITORY_META_MAP),
+    [player, territories]
+  );
+
+  // 1-second local UI clock + passive resource income ticker (never writes to Firestore on tick!)
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      const now = Date.now();
+      setNowMs(now);
+      setPlayer((prev) => ({
+        ...prev,
+        gold: Math.min(9999999, prev.gold + rates.goldPerMin / 60),
+        steel: Math.min(9999999, prev.steel + rates.steelPerMin / 60),
+        supply: Math.min(9999999, prev.supply + rates.supplyPerMin / 60),
+        lastResourceTick: now,
+      }));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [rates.goldPerMin, rates.steelPerMin, rates.supplyPerMin]);
+
+  // Helper: sync player document to Firestore when authenticated
+  const syncPlayerToCloud = useCallback(
+    async (nextPlayer: PlayerProfile, isCreate = false) => {
+      if (!authUser) return;
+      const ref = doc(db, 'players', authUser.uid);
+      const payload = {
+        uid: authUser.uid,
+        displayName: nextPlayer.displayName.slice(0, 32),
+        faction: nextPlayer.faction,
+        allianceId: nextPlayer.allianceId,
+        allianceTag: nextPlayer.allianceTag,
+        gold: Math.floor(nextPlayer.gold),
+        steel: Math.floor(nextPlayer.steel),
+        supply: Math.floor(nextPlayer.supply),
+        gems: Math.floor(nextPlayer.gems),
+        speedups: Math.floor(nextPlayer.speedups),
+        infantry: Math.floor(nextPlayer.infantry),
+        armored: Math.floor(nextPlayer.armored),
+        specOps: Math.floor(nextPlayer.specOps),
+        missiles: Math.floor(nextPlayer.missiles),
+        stealthWings: Math.floor(nextPlayer.stealthWings),
+        power: Math.floor(nextPlayer.power),
+        captures: Math.floor(nextPlayer.captures),
+        attackCooldownUntil: Math.floor(nextPlayer.attackCooldownUntil),
+        lastResourceTick: Date.now(),
+        lang: nextPlayer.lang,
+        visibility: 'public' as const,
+      };
+      try {
+        if (isCreate) {
+          await setDoc(ref, {
+            ...payload,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          await updateDoc(ref, {
+            displayName: payload.displayName,
+            faction: payload.faction,
+            allianceId: payload.allianceId,
+            allianceTag: payload.allianceTag,
+            gold: payload.gold,
+            steel: payload.steel,
+            supply: payload.supply,
+            gems: payload.gems,
+            speedups: payload.speedups,
+            infantry: payload.infantry,
+            armored: payload.armored,
+            specOps: payload.specOps,
+            missiles: payload.missiles,
+            stealthWings: payload.stealthWings,
+            power: payload.power,
+            captures: payload.captures,
+            attackCooldownUntil: payload.attackCooldownUntil,
+            lastResourceTick: payload.lastResourceTick,
+            lang: payload.lang,
+            updatedAt: serverTimestamp(),
+          });
+        }
+      } catch (err) {
+        handleFirestoreError(err, isCreate ? OperationType.CREATE : OperationType.UPDATE, `players/${authUser.uid}`);
+      }
+    },
+    [authUser]
+  );
+
+  // Helper: sync territory document (creates if sparse overlay doesn't exist yet, else updates action-scoped keys)
+  const syncTerritoryToCloud = useCallback(
+    async (
+      nextTerritory: TerritoryState,
+      action: 'combat' | 'garrison' | 'building'
+    ) => {
+      if (!authUser) return;
+      const ref = doc(db, 'territories', nextTerritory.id);
+      try {
+        const snap = await getDoc(ref);
+        if (!snap.exists()) {
+          await setDoc(ref, {
+            id: nextTerritory.id,
+            faction: nextTerritory.faction,
+            originalFaction: nextTerritory.originalFaction,
+            ownerUid: nextTerritory.ownerUid,
+            ownerName: nextTerritory.ownerName,
+            allianceId: nextTerritory.allianceId,
+            allianceTag: nextTerritory.allianceTag,
+            controlHp: Math.floor(nextTerritory.controlHp),
+            maxHp: Math.floor(nextTerritory.maxHp),
+            garrisonPower: Math.floor(nextTerritory.garrisonPower),
+            garrisonCount: Math.floor(nextTerritory.garrisonCount),
+            garrisonOwnerUid: nextTerritory.garrisonOwnerUid,
+            garrisonOwnerName: nextTerritory.garrisonOwnerName,
+            bFinanceLv: nextTerritory.bFinanceLv,
+            bFoundryLv: nextTerritory.bFoundryLv,
+            bDepotLv: nextTerritory.bDepotLv,
+            bFortressLv: nextTerritory.bFortressLv,
+            buildingType: nextTerritory.buildingType,
+            buildingCompletesAt: nextTerritory.buildingCompletesAt,
+            visibility: 'public',
+            updatedAt: serverTimestamp(),
+          });
+        } else if (action === 'combat') {
+          await updateDoc(ref, {
+            faction: nextTerritory.faction,
+            ownerUid: nextTerritory.ownerUid,
+            ownerName: nextTerritory.ownerName,
+            allianceId: nextTerritory.allianceId,
+            allianceTag: nextTerritory.allianceTag,
+            controlHp: Math.floor(nextTerritory.controlHp),
+            garrisonPower: Math.floor(nextTerritory.garrisonPower),
+            garrisonCount: Math.floor(nextTerritory.garrisonCount),
+            garrisonOwnerUid: nextTerritory.garrisonOwnerUid,
+            garrisonOwnerName: nextTerritory.garrisonOwnerName,
+            updatedAt: serverTimestamp(),
+          });
+        } else if (action === 'garrison') {
+          await updateDoc(ref, {
+            garrisonPower: Math.floor(nextTerritory.garrisonPower),
+            garrisonCount: Math.floor(nextTerritory.garrisonCount),
+            garrisonOwnerUid: nextTerritory.garrisonOwnerUid,
+            garrisonOwnerName: nextTerritory.garrisonOwnerName,
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          await updateDoc(ref, {
+            maxHp: Math.floor(nextTerritory.maxHp),
+            controlHp: Math.floor(nextTerritory.controlHp),
+            bFinanceLv: nextTerritory.bFinanceLv,
+            bFoundryLv: nextTerritory.bFoundryLv,
+            bDepotLv: nextTerritory.bDepotLv,
+            bFortressLv: nextTerritory.bFortressLv,
+            buildingType: nextTerritory.buildingType,
+            buildingCompletesAt: nextTerritory.buildingCompletesAt,
+            updatedAt: serverTimestamp(),
+          });
+        }
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, `territories/${nextTerritory.id}`);
+      }
+    },
+    [authUser]
+  );
+
+  // Helper: append battle report locally and to Firestore
+  const pushBattleReport = useCallback(
+    async (report: Omit<BattleReport, 'id' | 'visibility' | 'createdAt'>) => {
+      const id = makeId('rep');
+      const localRep: BattleReport = {
+        ...report,
+        id,
+        visibility: 'public',
+        createdAt: Date.now(),
+      };
+      setReports((prev) => [localRep, ...prev.slice(0, 39)]);
+      if (!authUser) return;
+      try {
+        await setDoc(doc(db, 'battle_reports', id), {
+          ...report,
+          id,
+          attackerUid: authUser.uid,
+          visibility: 'public',
+          createdAt: serverTimestamp(),
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, `battle_reports/${id}`);
+      }
+    },
+    [authUser]
+  );
+
+  // Trigger map strike animation (or inland frontline unlock shockwave)
+  const triggerStrikeFx = useCallback(
+    (
+      territoryId: string,
+      faction: Faction,
+      damage: number,
+      captured: boolean,
+      isCampaign = false,
+      isUnlock = false,
+      launchFromId?: string
+    ) => {
+      const meta = TERRITORY_META_MAP[territoryId];
+      if (!meta) return;
+      const originMeta = launchFromId
+        ? TERRITORY_META_MAP[launchFromId]
+        : TERRITORY_META_MAP[faction === 'TW' ? 'tw_taipei' : 'cn_xiamen'];
+      const fxId = makeId('fx');
+      setStrikes((prev) => [
+        ...prev,
+        {
+          id: fxId,
+          fromLonLat: !isUnlock && originMeta ? originMeta.center : undefined,
+          toLonLat: meta.center,
+          faction,
+          damage,
+          captured,
+          isCampaign,
+          isUnlock,
+        },
+      ]);
+      window.setTimeout(() => {
+        setStrikes((prev) => prev.filter((item) => item.id !== fxId));
+      }, isUnlock ? 1600 : 1100);
+    },
+    []
+  );
+
+  // Detect any inland China provinces newly unlocked (dark -> red) by frontline capture
+  const announceNewlyUnlocked = useCallback(
+    (prevMap: Record<string, TerritoryState>, nextMap: Record<string, TerritoryState>) => {
+      const newlyUnlocked = TERRITORIES.filter(
+        (m) => m.inlandLocked && !isTerritoryUnlocked(m.id, prevMap) && isTerritoryUnlocked(m.id, nextMap)
+      );
+      if (newlyUnlocked.length === 0) return;
+      for (const m of newlyUnlocked) {
+        triggerStrikeFx(m.id, 'CN', 0, false, false, true);
+      }
+      const names = newlyUnlocked.map((m) => (lang === 'zh-TW' ? m.nameTw : m.nameCn));
+      window.setTimeout(() => {
+        showToast(`${t(lang, 'toastInlandUnlocked')}：${names.join('、')}`, 'success');
+      }, 450);
+    },
+    [lang, showToast, triggerStrikeFx]
+  );
+
+  // Auto-finalize completed buildings when timer finishes
+  useEffect(() => {
+    for (const id of Object.keys(territories)) {
+      const st = territories[id];
+      if (st.buildingType && st.buildingCompletesAt > 0 && st.buildingCompletesAt <= nowMs) {
+        const keyToken = `${id}_${st.buildingCompletesAt}`;
+        if (completedBuildIdsRef.current.has(keyToken)) continue;
+        completedBuildIdsRef.current.add(keyToken);
+
+        const bType = st.buildingType as BuildingKey;
+        const nextSt: TerritoryState = {
+          ...st,
+          bFinanceLv: bType === 'finance' ? Math.min(5, st.bFinanceLv + 1) : st.bFinanceLv,
+          bFoundryLv: bType === 'foundry' ? Math.min(5, st.bFoundryLv + 1) : st.bFoundryLv,
+          bDepotLv: bType === 'depot' ? Math.min(5, st.bDepotLv + 1) : st.bDepotLv,
+          bFortressLv: bType === 'fortress' ? Math.min(5, st.bFortressLv + 1) : st.bFortressLv,
+          maxHp:
+            bType === 'fortress'
+              ? Math.min(5000, st.maxHp + BUILDINGS.fortress.maxHpPerLv)
+              : st.maxHp,
+          controlHp:
+            bType === 'fortress'
+              ? Math.min(5000, st.controlHp + BUILDINGS.fortress.maxHpPerLv)
+              : st.controlHp,
+          buildingType: '',
+          buildingCompletesAt: 0,
+        };
+        setTerritories((prev) => ({ ...prev, [id]: nextSt }));
+        tacticalAudio.playBuild();
+        if (st.faction === player.faction) {
+          showToast(t(lang, 'toastBuildDone'), 'success');
+          void syncTerritoryToCloud(nextSt, 'building');
+        }
+      }
+    }
+  }, [nowMs, territories, player.faction, lang, showToast, syncTerritoryToCloud]);
+
+  // Sign In with Google
+  const handleSignIn = async () => {
+    try {
+      await signInWithPopup(auth, googleProvider);
+    } catch (err) {
+      console.error('Sign in failed:', err);
+    }
+  };
+
+  const handleSignOut = async () => {
+    try {
+      await signOut(auth);
+      showToast(lang === 'zh-TW' ? '已切換回單機演訓模式' : '已切换回单机演训模式', 'info');
+    } catch (err) {
+      console.error('Sign out failed:', err);
+    }
+  };
+
+  const handleCompleteSetup = async (faction: Faction, displayName: string) => {
+    const uid = authUser ? authUser.uid : `guest_${Date.now().toString(36)}`;
+    const nextPlayer = makeDefaultPlayer(uid, displayName, faction, lang);
+    setPlayer(nextPlayer);
+    setNeedsSetup(false);
+    setSelectedId(faction === 'TW' ? 'cn_xiamen' : 'tw_kinmen');
+    if (authUser) {
+      await syncPlayerToCloud(nextPlayer, true);
+    }
+  };
+
+  // ==================== COMBAT & GARRISON HANDLERS ====================
+
+  const handleAttackTerritory = async (territoryId: string) => {
+    const meta = TERRITORY_META_MAP[territoryId];
+    const target = territories[territoryId];
+    if (!meta || !target) return;
+
+    const eligibility = getAttackEligibility(territoryId, player.faction, territories);
+    if (!eligibility.canAttack) {
+      if (eligibility.reason === 'inland_locked') {
+        showToast(t(lang, 'toastCannotAttackLocked'), 'warn');
+      } else if (eligibility.reason === 'need_coastal_port') {
+        showToast(t(lang, 'toastNeedCoastalPort'), 'warn');
+      } else if (eligibility.reason === 'need_land_adjacency') {
+        showToast(t(lang, 'toastNeedAdjacency'), 'warn');
+      }
+      return;
+    }
+
+    if (player.attackCooldownUntil > Date.now()) {
+      showToast(t(lang, 'toastCooldownWait'), 'warn');
+      return;
+    }
+
+    const { damage, supplyCost } = computeAttackDamage(player, target, rates.foundryAttackBonus);
+    if (player.supply < supplyCost) {
+      showToast(t(lang, 'toastNotEnoughRes'), 'warn');
+      return;
+    }
+
+    const nextHp = Math.max(0, target.controlHp - damage);
+    const captured = nextHp <= 0;
+
+    const nextTerritory: TerritoryState = captured
+      ? {
+          ...target,
+          faction: player.faction,
+          ownerUid: player.uid,
+          ownerName: player.displayName,
+          allianceId: player.allianceId,
+          allianceTag: player.allianceTag,
+          controlHp: Math.round(target.maxHp * 0.65),
+          garrisonPower: 35,
+          garrisonCount: 10,
+          garrisonOwnerUid: player.uid,
+          garrisonOwnerName: player.displayName,
+        }
+      : {
+          ...target,
+          controlHp: nextHp,
+          garrisonPower: Math.max(0, target.garrisonPower - Math.round(damage * 0.2)),
+          garrisonCount: Math.max(0, target.garrisonCount - Math.ceil(damage / 45)),
+        };
+
+    const nextPlayer: PlayerProfile = {
+      ...player,
+      supply: Math.max(0, player.supply - supplyCost),
+      gold: player.gold + (captured ? 180 : 40),
+      captures: player.captures + (captured ? 1 : 0),
+      attackCooldownUntil: Date.now() + rates.personalCdSec * 1000,
+    };
+    nextPlayer.power = computePlayerCombatPower(nextPlayer);
+
+    const nextTerritoriesMap = { ...territories, [territoryId]: nextTerritory };
+    setTerritories(nextTerritoriesMap);
+    setPlayer(nextPlayer);
+
+    triggerStrikeFx(
+      territoryId,
+      player.faction,
+      damage,
+      captured,
+      false,
+      false,
+      eligibility.launchFromId
+    );
+    if (captured) {
+      tacticalAudio.playCapture();
+      showToast(`${t(lang, 'toastCaptured')}：${lang === 'zh-TW' ? meta.nameTw : meta.nameCn}`, 'success');
+      announceNewlyUnlocked(territories, nextTerritoriesMap);
+    } else {
+      tacticalAudio.playAttack();
+      showToast(`${t(lang, 'toastAttackHit')} -${damage}`, 'info');
+    }
+
+    await Promise.all([
+      syncTerritoryToCloud(nextTerritory, 'combat'),
+      syncPlayerToCloud(nextPlayer),
+      pushBattleReport({
+        type: captured ? 'capture' : 'attack',
+        territoryId,
+        territoryNameTw: meta.nameTw,
+        territoryNameCn: meta.nameCn,
+        attackerUid: player.uid,
+        attackerName: player.displayName,
+        attackerFaction: player.faction,
+        allianceTag: player.allianceTag,
+        defenderFaction: target.faction,
+        damage,
+        remainingHp: nextTerritory.controlHp,
+        captured,
+      }),
+    ]);
+  };
+
+  const handleReinforceTerritory = async (territoryId: string) => {
+    const meta = TERRITORY_META_MAP[territoryId];
+    const target = territories[territoryId];
+    if (!meta || !target || target.faction !== player.faction) return;
+
+    if (player.attackCooldownUntil > Date.now()) {
+      showToast(t(lang, 'toastCooldownWait'), 'warn');
+      return;
+    }
+    if (player.supply < 25) {
+      showToast(t(lang, 'toastNotEnoughRes'), 'warn');
+      return;
+    }
+
+    const repair = 65 + player.missiles * 15;
+    const nextTerritory: TerritoryState = {
+      ...target,
+      ownerUid: target.ownerUid || player.uid,
+      ownerName: target.ownerName || player.displayName,
+      controlHp: Math.min(target.maxHp, target.controlHp + repair),
+    };
+    const nextPlayer: PlayerProfile = {
+      ...player,
+      supply: Math.max(0, player.supply - 25),
+      attackCooldownUntil: Date.now() + Math.max(5, Math.round(rates.personalCdSec * 0.7)) * 1000,
+    };
+
+    setTerritories((prev) => ({ ...prev, [territoryId]: nextTerritory }));
+    setPlayer(nextPlayer);
+    tacticalAudio.playDefense();
+    showToast(
+      lang === 'zh-TW' ? `防務鞏固完成 (+${repair} 控制度)` : `防务巩固完成 (+${repair} 控制度)`,
+      'success'
+    );
+
+    await Promise.all([
+      syncTerritoryToCloud(nextTerritory, 'combat'),
+      syncPlayerToCloud(nextPlayer),
+    ]);
+  };
+
+  // Simulate Enemy Counterattack against a friendly territory to test Garrison Defense!
+  const handleSimulateCounterAttack = async (territoryId: string) => {
+    const meta = TERRITORY_META_MAP[territoryId];
+    const target = territories[territoryId];
+    if (!meta || !target || target.faction !== player.faction) return;
+
+    const enemyFaction: Faction = player.faction === 'TW' ? 'CN' : 'TW';
+    const rawEnemyPower = 115 + Math.floor(Math.random() * 55);
+    const garrisonMitigation = Math.min(
+      0.75,
+      (target.garrisonPower + player.missiles * 45) / (rawEnemyPower * 2.2)
+    );
+    const finalDamage = Math.max(12, Math.round(rawEnemyPower * (1 - garrisonMitigation)));
+    const remainingHp = Math.max(0, target.controlHp - finalDamage);
+    const lostTerritory = remainingHp <= 0;
+
+    const nextTerritory: TerritoryState = lostTerritory
+      ? {
+          ...target,
+          faction: enemyFaction,
+          ownerUid: '',
+          ownerName: enemyFaction === 'TW' ? '台灣突擊隊' : '海峽先遣隊',
+          allianceId: '',
+          allianceTag: '',
+          controlHp: Math.round(target.maxHp * 0.55),
+          garrisonPower: 30,
+          garrisonCount: 10,
+          garrisonOwnerUid: '',
+          garrisonOwnerName: '',
+        }
+      : {
+          ...target,
+          controlHp: remainingHp,
+          garrisonPower: Math.max(0, target.garrisonPower - Math.round(finalDamage * 0.15)),
+          garrisonCount: Math.max(0, target.garrisonCount - Math.max(1, Math.floor(finalDamage / 25))),
+        };
+
+    setTerritories((prev) => ({ ...prev, [territoryId]: nextTerritory }));
+    triggerStrikeFx(territoryId, enemyFaction, finalDamage, lostTerritory, false);
+
+    if (lostTerritory) {
+      tacticalAudio.playAttack();
+      showToast(`${t(lang, 'toastDefenseLost')}：${lang === 'zh-TW' ? meta.nameTw : meta.nameCn}`, 'warn');
+    } else {
+      tacticalAudio.playDefense();
+      showToast(`${t(lang, 'toastDefenseRepel')} (-${finalDamage} HP)`, 'success');
+    }
+
+    await Promise.all([
+      syncTerritoryToCloud(nextTerritory, 'combat'),
+      pushBattleReport({
+        type: 'defense',
+        territoryId,
+        territoryNameTw: meta.nameTw,
+        territoryNameCn: meta.nameCn,
+        attackerUid: player.uid,
+        attackerName: player.displayName,
+        attackerFaction: player.faction,
+        allianceTag: player.allianceTag,
+        defenderFaction: enemyFaction,
+        damage: finalDamage,
+        remainingHp: nextTerritory.controlHp,
+        captured: lostTerritory,
+      }),
+    ]);
+  };
+
+  const handleResetCooldown = async () => {
+    if (player.gems < 15) {
+      showToast(t(lang, 'toastNotEnoughRes'), 'warn');
+      return;
+    }
+    const nextPlayer: PlayerProfile = {
+      ...player,
+      gems: player.gems - 15,
+      attackCooldownUntil: 0,
+    };
+    setPlayer(nextPlayer);
+    tacticalAudio.playBuild();
+    showToast(lang === 'zh-TW' ? '個人冷卻已歸零，可立即出擊！' : '个人冷却已归零，可立即出击！', 'success');
+    await syncPlayerToCloud(nextPlayer);
+  };
+
+  // ==================== BUILDINGS & SPEED-UP HANDLERS ====================
+
+  const handleUpgradeBuilding = async (territoryId: string, key: BuildingKey) => {
+    const target = territories[territoryId];
+    if (!target || target.faction !== player.faction) return;
+    if (target.buildingType && target.buildingCompletesAt > Date.now()) return;
+
+    const lv = getBuildingLevel(target, key);
+    if (lv >= BUILDINGS[key].maxLevel) return;
+    const cost = getBuildingUpgradeCost(key, lv);
+
+    if (player.gold < cost.gold || player.steel < cost.steel) {
+      showToast(t(lang, 'toastNotEnoughRes'), 'warn');
+      return;
+    }
+
+    const nextTerritory: TerritoryState = {
+      ...target,
+      buildingType: key,
+      buildingCompletesAt: Date.now() + cost.durationSec * 1000,
+    };
+    const nextPlayer: PlayerProfile = {
+      ...player,
+      gold: player.gold - cost.gold,
+      steel: player.steel - cost.steel,
+    };
+
+    setTerritories((prev) => ({ ...prev, [territoryId]: nextTerritory }));
+    setPlayer(nextPlayer);
+    tacticalAudio.playBuild();
+    showToast(t(lang, 'toastBuildStarted'), 'info');
+
+    await Promise.all([
+      syncTerritoryToCloud(nextTerritory, 'building'),
+      syncPlayerToCloud(nextPlayer),
+    ]);
+  };
+
+  const handleSpeedUpBuilding = async (territoryId: string, method: 'card' | 'gems') => {
+    const target = territories[territoryId];
+    if (!target || !target.buildingType || target.faction !== player.faction) return;
+
+    if (method === 'card' && player.speedups < 1) {
+      showToast(lang === 'zh-TW' ? '加速卡不足，請前往軍備儲值中心獲取' : '加速卡不足，请前往军备充值中心获取', 'warn');
+      return;
+    }
+    if (method === 'gems' && player.gems < 20) {
+      showToast(t(lang, 'toastNotEnoughRes'), 'warn');
+      return;
+    }
+
+    const bType = target.buildingType as BuildingKey;
+    const nextTerritory: TerritoryState = {
+      ...target,
+      bFinanceLv: bType === 'finance' ? Math.min(5, target.bFinanceLv + 1) : target.bFinanceLv,
+      bFoundryLv: bType === 'foundry' ? Math.min(5, target.bFoundryLv + 1) : target.bFoundryLv,
+      bDepotLv: bType === 'depot' ? Math.min(5, target.bDepotLv + 1) : target.bDepotLv,
+      bFortressLv: bType === 'fortress' ? Math.min(5, target.bFortressLv + 1) : target.bFortressLv,
+      maxHp:
+        bType === 'fortress'
+          ? Math.min(5000, target.maxHp + BUILDINGS.fortress.maxHpPerLv)
+          : target.maxHp,
+      controlHp:
+        bType === 'fortress'
+          ? Math.min(5000, target.controlHp + BUILDINGS.fortress.maxHpPerLv)
+          : target.controlHp,
+      buildingType: '',
+      buildingCompletesAt: 0,
+    };
+    const nextPlayer: PlayerProfile = {
+      ...player,
+      speedups: method === 'card' ? player.speedups - 1 : player.speedups,
+      gems: method === 'gems' ? player.gems - 20 : player.gems,
+    };
+
+    setTerritories((prev) => ({ ...prev, [territoryId]: nextTerritory }));
+    setPlayer(nextPlayer);
+    tacticalAudio.playCapture();
+    showToast(t(lang, 'toastBuildDone'), 'success');
+
+    await Promise.all([
+      syncTerritoryToCloud(nextTerritory, 'building'),
+      syncPlayerToCloud(nextPlayer),
+    ]);
+  };
+
+  // ==================== GARRISON & RECRUITMENT HANDLERS ====================
+
+  const handleDeployGarrison = async (territoryId: string, amount: number) => {
+    const target = territories[territoryId];
+    if (!target || target.faction !== player.faction) return;
+    if (player.infantry < amount) {
+      showToast(t(lang, 'toastNotEnoughTroops'), 'warn');
+      return;
+    }
+
+    const missileMultiplier = player.missiles > 0 ? 1.6 : 1.0;
+    const addedPower = Math.round(amount * 4 * missileMultiplier);
+
+    const nextTerritory: TerritoryState = {
+      ...target,
+      garrisonCount: target.garrisonCount + amount,
+      garrisonPower: target.garrisonPower + addedPower,
+      garrisonOwnerUid: player.uid,
+      garrisonOwnerName: player.displayName,
+    };
+    const nextPlayer: PlayerProfile = {
+      ...player,
+      infantry: player.infantry - amount,
+    };
+    nextPlayer.power = computePlayerCombatPower(nextPlayer);
+
+    setTerritories((prev) => ({ ...prev, [territoryId]: nextTerritory }));
+    setPlayer(nextPlayer);
+    tacticalAudio.playDefense();
+    showToast(
+      lang === 'zh-TW' ? `已指派 ${amount} 兵力駐守 (+${addedPower} 防禦戰力)` : `已指派 ${amount} 兵力驻守 (+${addedPower} 防御战力)`,
+      'success'
+    );
+
+    await Promise.all([
+      syncTerritoryToCloud(nextTerritory, 'garrison'),
+      syncPlayerToCloud(nextPlayer),
+    ]);
+  };
+
+  const handleRecallGarrison = async (territoryId: string) => {
+    const target = territories[territoryId];
+    if (!target || target.garrisonOwnerUid !== player.uid || target.garrisonCount <= 0) return;
+
+    const returned = target.garrisonCount;
+    const nextTerritory: TerritoryState = {
+      ...target,
+      garrisonCount: 0,
+      garrisonPower: 0,
+      garrisonOwnerUid: '',
+      garrisonOwnerName: '',
+    };
+    const nextPlayer: PlayerProfile = {
+      ...player,
+      infantry: player.infantry + returned,
+    };
+    nextPlayer.power = computePlayerCombatPower(nextPlayer);
+
+    setTerritories((prev) => ({ ...prev, [territoryId]: nextTerritory }));
+    setPlayer(nextPlayer);
+    showToast(lang === 'zh-TW' ? `已撤回 ${returned} 名駐軍回指揮部` : `已撤回 ${returned} 名驻军回指挥部`, 'info');
+
+    await Promise.all([
+      syncTerritoryToCloud(nextTerritory, 'garrison'),
+      syncPlayerToCloud(nextPlayer),
+    ]);
+  };
+
+  const handleRecruitTroops = async (kind: 'infantry' | 'armored') => {
+    if (kind === 'infantry') {
+      if (player.gold < 120 || player.supply < 60) {
+        showToast(t(lang, 'toastNotEnoughRes'), 'warn');
+        return;
+      }
+      const nextPlayer: PlayerProfile = {
+        ...player,
+        gold: player.gold - 120,
+        supply: player.supply - 60,
+        infantry: player.infantry + 20,
+      };
+      nextPlayer.power = computePlayerCombatPower(nextPlayer);
+      setPlayer(nextPlayer);
+      tacticalAudio.playBuild();
+      await syncPlayerToCloud(nextPlayer);
+    } else {
+      if (player.gold < 200 || player.steel < 140) {
+        showToast(t(lang, 'toastNotEnoughRes'), 'warn');
+        return;
+      }
+      const nextPlayer: PlayerProfile = {
+        ...player,
+        gold: player.gold - 200,
+        steel: player.steel - 140,
+        armored: player.armored + 10,
+      };
+      nextPlayer.power = computePlayerCombatPower(nextPlayer);
+      setPlayer(nextPlayer);
+      tacticalAudio.playBuild();
+      await syncPlayerToCloud(nextPlayer);
+    }
+  };
+
+  // ==================== ALLIANCE & JOINT CAMPAIGN HANDLERS ====================
+
+  const handleCreateAlliance = async (name: string, tag: string, manifesto: string) => {
+    const id = makeId('ally');
+    const newAlliance: Alliance = {
+      id,
+      name,
+      tag,
+      faction: player.faction,
+      leaderUid: player.uid,
+      leaderName: player.displayName,
+      manifesto,
+      memberCount: 1,
+      totalPower: player.power,
+      visibility: 'public',
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    };
+    const nextPlayer: PlayerProfile = {
+      ...player,
+      allianceId: id,
+      allianceTag: tag,
+    };
+
+    setAlliances((prev) => [newAlliance, ...prev]);
+    setPlayer(nextPlayer);
+    tacticalAudio.playCapture();
+    showToast(lang === 'zh-TW' ? `聯盟 [${tag}] ${name} 成立！` : `联盟 [${tag}] ${name} 成立！`, 'success');
+
+    if (authUser) {
+      try {
+        const batch = writeBatch(db);
+        batch.set(doc(db, 'alliances', id), {
+          id,
+          name,
+          tag,
+          faction: player.faction,
+          leaderUid: authUser.uid,
+          leaderName: player.displayName,
+          manifesto,
+          memberCount: 1,
+          totalPower: Math.floor(player.power),
+          visibility: 'public',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        batch.set(doc(db, 'alliances', id, 'members', authUser.uid), {
+          uid: authUser.uid,
+          displayName: player.displayName,
+          role: 'leader',
+          power: Math.floor(player.power),
+          visibility: 'public',
+          joinedAt: serverTimestamp(),
+        });
+        await batch.commit();
+        await syncPlayerToCloud(nextPlayer);
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, `alliances/${id}`);
+      }
+    }
+  };
+
+  const handleJoinAlliance = async (alliance: Alliance) => {
+    const nextPlayer: PlayerProfile = {
+      ...player,
+      allianceId: alliance.id,
+      allianceTag: alliance.tag,
+    };
+    setPlayer(nextPlayer);
+    setAlliances((prev) =>
+      prev.map((a) =>
+        a.id === alliance.id
+          ? { ...a, memberCount: a.memberCount + 1, totalPower: a.totalPower + player.power }
+          : a
+      )
+    );
+    tacticalAudio.playBuild();
+    showToast(lang === 'zh-TW' ? `已加入聯盟 [${alliance.tag}] ${alliance.name}` : `已加入联盟 [${alliance.tag}] ${alliance.name}`, 'success');
+
+    if (authUser) {
+      try {
+        const batch = writeBatch(db);
+        batch.set(doc(db, 'alliances', alliance.id, 'members', authUser.uid), {
+          uid: authUser.uid,
+          displayName: player.displayName,
+          role: 'member',
+          power: Math.floor(player.power),
+          visibility: 'public',
+          joinedAt: serverTimestamp(),
+        });
+        batch.update(doc(db, 'alliances', alliance.id), {
+          memberCount: Math.min(200, alliance.memberCount + 1),
+          totalPower: Math.floor(alliance.totalPower + player.power),
+          updatedAt: serverTimestamp(),
+        });
+        await batch.commit();
+        await syncPlayerToCloud(nextPlayer);
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `alliances/${alliance.id}`);
+      }
+    }
+  };
+
+  const handleLeaveAlliance = async () => {
+    if (!player.allianceId) return;
+    const oldId = player.allianceId;
+    const currentAlliance = alliances.find((a) => a.id === oldId);
+    const nextPlayer: PlayerProfile = {
+      ...player,
+      allianceId: '',
+      allianceTag: '',
+    };
+    setPlayer(nextPlayer);
+
+    if (currentAlliance) {
+      if (currentAlliance.memberCount <= 1) {
+        setAlliances((prev) => prev.filter((a) => a.id !== oldId));
+      } else {
+        setAlliances((prev) =>
+          prev.map((a) =>
+            a.id === oldId
+              ? {
+                  ...a,
+                  memberCount: Math.max(1, a.memberCount - 1),
+                  totalPower: Math.max(0, a.totalPower - player.power),
+                }
+              : a
+          )
+        );
+      }
+    }
+
+    if (authUser && currentAlliance) {
+      try {
+        await deleteDoc(doc(db, 'alliances', oldId, 'members', authUser.uid));
+        if (currentAlliance.leaderUid === authUser.uid && currentAlliance.memberCount <= 1) {
+          await deleteDoc(doc(db, 'alliances', oldId));
+        } else {
+          await updateDoc(doc(db, 'alliances', oldId), {
+            memberCount: Math.max(1, currentAlliance.memberCount - 1),
+            totalPower: Math.max(0, Math.floor(currentAlliance.totalPower - player.power)),
+            updatedAt: serverTimestamp(),
+          });
+        }
+        await syncPlayerToCloud(nextPlayer);
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, `alliances/${oldId}`);
+      }
+    }
+  };
+
+  const handleLaunchCampaign = async (territoryId: string) => {
+    const eligibility = getAttackEligibility(territoryId, player.faction, territories);
+    if (!eligibility.canAttack) {
+      if (eligibility.reason === 'inland_locked') {
+        showToast(t(lang, 'toastCannotAttackLocked'), 'warn');
+      } else if (eligibility.reason === 'need_coastal_port') {
+        showToast(t(lang, 'toastNeedCoastalPort'), 'warn');
+      } else if (eligibility.reason === 'need_land_adjacency') {
+        showToast(t(lang, 'toastNeedAdjacency'), 'warn');
+      }
+      return;
+    }
+    if (!player.allianceId) {
+      showToast(t(lang, 'needAllianceForCampaign'), 'warn');
+      setActiveTab('alliance');
+      return;
+    }
+    const meta = TERRITORY_META_MAP[territoryId];
+    const myAlliance = alliances.find((a) => a.id === player.allianceId);
+    if (!meta || !myAlliance) return;
+
+    const campId = makeId('camp');
+    const initialPower = Math.max(120, Math.round(player.power * 0.55));
+    const rallyEndsAt = Date.now() + 180 * 1000;
+
+    const newCamp: JointCampaign = {
+      id: campId,
+      allianceId: myAlliance.id,
+      allianceName: myAlliance.name,
+      allianceTag: myAlliance.tag,
+      faction: player.faction,
+      launcherUid: player.uid,
+      launcherName: player.displayName,
+      targetTerritoryId: territoryId,
+      targetNameTw: meta.nameTw,
+      targetNameCn: meta.nameCn,
+      status: 'rallying',
+      rallyPower: initialPower,
+      participantCount: 1,
+      rallyEndsAt,
+      visibility: 'public',
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    };
+
+    setCampaigns((prev) => [newCamp, ...prev]);
+    tacticalAudio.playBuild();
+    showToast(t(lang, 'toastCampaignLaunched'), 'success');
+    setActiveTab('alliance');
+
+    if (authUser) {
+      try {
+        await setDoc(doc(db, 'campaigns', campId), {
+          id: campId,
+          allianceId: myAlliance.id,
+          allianceName: myAlliance.name,
+          allianceTag: myAlliance.tag,
+          faction: player.faction,
+          launcherUid: authUser.uid,
+          launcherName: player.displayName,
+          targetTerritoryId: territoryId,
+          targetNameTw: meta.nameTw,
+          targetNameCn: meta.nameCn,
+          status: 'rallying',
+          rallyPower: initialPower,
+          participantCount: 1,
+          rallyEndsAt,
+          visibility: 'public',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, `campaigns/${campId}`);
+      }
+    }
+  };
+
+  const handlePledgeCampaign = async (camp: JointCampaign) => {
+    if (player.supply < 40) {
+      showToast(t(lang, 'toastNotEnoughRes'), 'warn');
+      return;
+    }
+    const addedPower = Math.max(90, Math.round(player.power * 0.4));
+    const nextPower = camp.rallyPower + addedPower;
+    const nextCount = camp.participantCount + 1;
+
+    setCampaigns((prev) =>
+      prev.map((c) =>
+        c.id === camp.id ? { ...c, rallyPower: nextPower, participantCount: nextCount } : c
+      )
+    );
+    const nextPlayer: PlayerProfile = { ...player, supply: player.supply - 40 };
+    setPlayer(nextPlayer);
+    tacticalAudio.playDefense();
+    showToast(lang === 'zh-TW' ? `已響應集結！戰役總戰力 +${addedPower}` : `已响应集结！战役总战力 +${addedPower}`, 'success');
+
+    if (authUser) {
+      try {
+        await updateDoc(doc(db, 'campaigns', camp.id), {
+          rallyPower: nextPower,
+          participantCount: nextCount,
+          updatedAt: serverTimestamp(),
+        });
+        await syncPlayerToCloud(nextPlayer);
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `campaigns/${camp.id}`);
+      }
+    }
+  };
+
+  const handleExecuteCampaign = async (camp: JointCampaign) => {
+    const target = territories[camp.targetTerritoryId];
+    const meta = TERRITORY_META_MAP[camp.targetTerritoryId];
+    if (!target || !meta) return;
+
+    // Massive +45% Alliance Synergy Coordinated Strike
+    const totalDamage = Math.round(camp.rallyPower * 1.45);
+    const nextHp = Math.max(0, target.controlHp - totalDamage);
+    const captured = nextHp <= 0;
+
+    const nextTerritory: TerritoryState = captured
+      ? {
+          ...target,
+          faction: camp.faction,
+          ownerUid: player.uid,
+          ownerName: player.displayName,
+          allianceId: camp.allianceId,
+          allianceTag: camp.allianceTag,
+          controlHp: Math.round(target.maxHp * 0.75),
+          garrisonPower: 80,
+          garrisonCount: 25,
+          garrisonOwnerUid: player.uid,
+          garrisonOwnerName: player.displayName,
+        }
+      : {
+          ...target,
+          controlHp: nextHp,
+          garrisonPower: Math.max(0, target.garrisonPower - Math.round(totalDamage * 0.3)),
+          garrisonCount: Math.max(0, target.garrisonCount - Math.ceil(totalDamage / 35)),
+        };
+
+    const nextTerritoriesMap = { ...territories, [camp.targetTerritoryId]: nextTerritory };
+    setCampaigns((prev) =>
+      prev.map((c) => (c.id === camp.id ? { ...c, status: 'completed' } : c))
+    );
+    setTerritories(nextTerritoriesMap);
+
+    const nextPlayer: PlayerProfile = {
+      ...player,
+      captures: player.captures + (captured ? 1 : 0),
+      gold: player.gold + 260,
+    };
+    nextPlayer.power = computePlayerCombatPower(nextPlayer);
+    setPlayer(nextPlayer);
+
+    const campElig = getAttackEligibility(camp.targetTerritoryId, camp.faction, territories);
+    setActiveTab('map');
+    setSelectedId(camp.targetTerritoryId);
+    setFocusTrigger({ id: camp.targetTerritoryId, nonce: Date.now() });
+    triggerStrikeFx(
+      camp.targetTerritoryId,
+      camp.faction,
+      totalDamage,
+      captured,
+      true,
+      false,
+      campElig.launchFromId
+    );
+    tacticalAudio.playCapture();
+    showToast(`${t(lang, 'toastCampaignExecuted')} (-${totalDamage})`, 'success');
+    if (captured) {
+      announceNewlyUnlocked(territories, nextTerritoriesMap);
+    }
+
+    if (authUser) {
+      try {
+        await updateDoc(doc(db, 'campaigns', camp.id), {
+          status: 'completed',
+          rallyPower: camp.rallyPower,
+          participantCount: camp.participantCount,
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `campaigns/${camp.id}`);
+      }
+    }
+
+    await Promise.all([
+      syncTerritoryToCloud(nextTerritory, 'combat'),
+      syncPlayerToCloud(nextPlayer),
+      pushBattleReport({
+        type: 'campaign',
+        territoryId: camp.targetTerritoryId,
+        territoryNameTw: meta.nameTw,
+        territoryNameCn: meta.nameCn,
+        attackerUid: player.uid,
+        attackerName: `${camp.allianceName}`,
+        attackerFaction: camp.faction,
+        allianceTag: camp.allianceTag,
+        defenderFaction: target.faction,
+        damage: totalDamage,
+        remainingHp: nextTerritory.controlHp,
+        captured,
+      }),
+    ]);
+  };
+
+  // ==================== SHOP / RECHARGE HANDLERS ====================
+
+  const handleClaimPack = async (pack: RechargePack) => {
+    const nextPlayer: PlayerProfile = {
+      ...player,
+      gems: player.gems + pack.gems,
+      speedups: player.speedups + pack.speedups,
+      gold: player.gold + pack.bonusGold,
+    };
+    setPlayer(nextPlayer);
+    tacticalAudio.playCapture();
+    showToast(t(lang, 'toastPackClaimed'), 'success');
+    await syncPlayerToCloud(nextPlayer);
+  };
+
+  const handleRecruitElite = async (unit: EliteUnitPack) => {
+    if (player.gems < unit.gemCost || player.gold < unit.goldCost) {
+      showToast(t(lang, 'toastNotEnoughRes'), 'warn');
+      return;
+    }
+    const nextPlayer: PlayerProfile = {
+      ...player,
+      gems: player.gems - unit.gemCost,
+      gold: player.gold - unit.goldCost,
+      [unit.id]: player[unit.id] + 1,
+    };
+    nextPlayer.power = computePlayerCombatPower(nextPlayer);
+    setPlayer(nextPlayer);
+    tacticalAudio.playCapture();
+    showToast(
+      `${t(lang, 'toastEliteRecruited')}：${lang === 'zh-TW' ? unit.nameTw : unit.nameCn}`,
+      'success'
+    );
+    await syncPlayerToCloud(nextPlayer);
+  };
+
+  const handleBuySpeedupPack = async () => {
+    if (player.gems < 60) {
+      showToast(t(lang, 'toastNotEnoughRes'), 'warn');
+      return;
+    }
+    const nextPlayer: PlayerProfile = {
+      ...player,
+      gems: player.gems - 60,
+      speedups: player.speedups + 5,
+    };
+    setPlayer(nextPlayer);
+    tacticalAudio.playBuild();
+    showToast(lang === 'zh-TW' ? '已兌換 5 張建築加速卡' : '已兑换 5 张建筑加速卡', 'success');
+    await syncPlayerToCloud(nextPlayer);
+  };
+
+  const handleLocateTerritory = (territoryId: string) => {
+    setActiveTab('map');
+    setSelectedId(territoryId);
+    setFocusTrigger({ id: territoryId, nonce: Date.now() });
+    setMobileInspectorOpen(true);
+  };
+
+  const selectedMeta = selectedId ? TERRITORY_META_MAP[selectedId] || null : null;
+  const selectedState = selectedId ? territories[selectedId] || null : null;
+  const cdSec = Math.max(0, Math.ceil((player.attackCooldownUntil - nowMs) / 1000));
+
+  const navItems: { id: ActiveTab; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
+    { id: 'map', label: t(lang, 'navMap'), icon: Map },
+    { id: 'alliance', label: t(lang, 'navAlliance'), icon: Flame },
+    { id: 'reports', label: t(lang, 'navReports'), icon: ScrollText },
+    { id: 'leaderboard', label: t(lang, 'navLeaderboard'), icon: Trophy },
+    { id: 'shop', label: t(lang, 'navShop'), icon: ShoppingBag },
+  ];
+
+  return (
+    <div className="h-screen flex flex-col bg-[#0B1420] text-slate-100 overflow-hidden">
+      {/* Strict 3-Zone Top Bar Contract */}
+      <header className="h-14 shrink-0 flex items-center justify-between gap-8 px-4 sm:px-6 bg-[#0F1826] border-b border-slate-800/90 z-30">
+        {/* Zone 1: Single-line Brand Wordmark */}
+        <button
+          type="button"
+          onClick={() => setActiveTab('map')}
+          className="text-lg font-bold tracking-tight text-white whitespace-nowrap shrink-0 cursor-pointer"
+        >
+          {t(lang, 'appName')}
+        </button>
+
+        {/* Zone 2: 5 Concise Single-Line Navigation Links */}
+        <nav className="hidden md:flex items-center gap-6 text-sm font-medium">
+          {navItems.map((item) => {
+            const active = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setActiveTab(item.id)}
+                className={`py-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer border-b-2 ${
+                  active
+                    ? 'text-amber-400 border-amber-400'
+                    : 'text-slate-400 border-transparent hover:text-white'
+                }`}
+              >
+                {item.label}
+              </button>
+            );
+          })}
+        </nav>
+
+        {/* Zone 3: 1 Primary Action Button */}
+        <div className="flex items-center shrink-0">
+          {authUser ? (
+            <button
+              type="button"
+              onClick={handleSignOut}
+              className="px-3.5 py-1.5 text-xs font-semibold text-slate-200 bg-slate-800 hover:bg-slate-700 rounded-lg transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span className="max-w-[110px] truncate">{player.displayName}</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={handleSignIn}
+              className="px-4 py-2 text-xs font-semibold text-slate-950 bg-amber-500 hover:bg-amber-400 rounded-lg transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <LogIn className="w-3.5 h-3.5" />
+              <span>{t(lang, 'signIn')}</span>
+            </button>
+          )}
+        </div>
+      </header>
+
+      {/* Workspace Resource & Tactical Toolbar */}
+      <div className="shrink-0 bg-[#0D1624] border-b border-slate-800/80 px-4 sm:px-6 py-2 flex items-center justify-between gap-4 overflow-x-auto z-20">
+        <div className="flex items-center gap-4 sm:gap-5 text-xs font-mono-num whitespace-nowrap shrink-0">
+          <span className={player.faction === 'TW' ? 'text-blue-400 font-semibold' : 'text-red-400 font-semibold'}>
+            {player.allianceTag ? `[${player.allianceTag}] ` : ''}
+            {player.faction === 'TW' ? t(lang, 'factionTWShort') : t(lang, 'factionCNShort')}
+          </span>
+          <span className="text-slate-700" aria-hidden="true">|</span>
+          <span className="text-amber-300">
+            {t(lang, 'gold')} <strong>{Math.floor(player.gold).toLocaleString()}</strong>
+            <span className="text-slate-500 ml-1">+{rates.goldPerMin}</span>
+          </span>
+          <span className="text-slate-200">
+            {t(lang, 'steel')} <strong>{Math.floor(player.steel).toLocaleString()}</strong>
+            <span className="text-slate-500 ml-1">+{rates.steelPerMin}</span>
+          </span>
+          <span className="text-emerald-300">
+            {t(lang, 'supply')} <strong>{Math.floor(player.supply).toLocaleString()}</strong>
+            <span className="text-slate-500 ml-1">+{rates.supplyPerMin}</span>
+          </span>
+          <span className="text-amber-400 inline-flex items-center gap-1">
+            <Gem className="w-3.5 h-3.5" />
+            <strong>{Math.floor(player.gems).toLocaleString()}</strong>
+          </span>
+          <span className="text-sky-300 inline-flex items-center gap-1">
+            <FastForward className="w-3.5 h-3.5" />
+            <strong>{player.speedups}</strong>
+          </span>
+        </div>
+
+        <div className="flex items-center gap-3 shrink-0 text-xs">
+          {/* Personal Attack CD Readout */}
+          <div className="hidden sm:flex items-center gap-1.5 font-mono-num whitespace-nowrap">
+            <Clock className={`w-3.5 h-3.5 ${cdSec > 0 ? 'text-amber-400' : 'text-emerald-400'}`} />
+            <span className={cdSec > 0 ? 'text-amber-300' : 'text-emerald-400'}>
+              {cdSec > 0 ? `CD ${cdSec}s` : t(lang, 'attackReady')}
+            </span>
+          </div>
+
+          {/* Language Switcher (繁體 / 简体) */}
+          <div className="flex items-center gap-0.5 p-0.5 bg-[#08101A] border border-slate-800 rounded-md">
+            <button
+              type="button"
+              onClick={() => handleChangeLang('zh-TW')}
+              className={`px-2 py-1 text-[11px] font-medium rounded cursor-pointer whitespace-nowrap ${
+                lang === 'zh-TW' ? 'bg-slate-800 text-white' : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              繁體
+            </button>
+            <button
+              type="button"
+              onClick={() => handleChangeLang('zh-CN')}
+              className={`px-2 py-1 text-[11px] font-medium rounded cursor-pointer whitespace-nowrap ${
+                lang === 'zh-CN' ? 'bg-slate-800 text-white' : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              简体
+            </button>
+          </div>
+
+          {/* Audio Toggle */}
+          <button
+            type="button"
+            onClick={toggleMute}
+            aria-label={muted ? t(lang, 'soundOff') : t(lang, 'soundOn')}
+            className="p-1.5 rounded-md text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
+          >
+            {muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+          </button>
+        </div>
+      </div>
+
+      {/* Main Content Workspace */}
+      <main className="flex-1 min-h-0 relative overflow-hidden">
+        {activeTab === 'map' && (
+          <div className="w-full h-full flex flex-col lg:flex-row">
+            {/* Map Canvas */}
+            <div className="flex-1 min-h-0 relative">
+              <StraitMap
+                lang={lang}
+                playerFaction={player.faction}
+                territories={territories}
+                selectedId={selectedId}
+                onSelect={(id) => {
+                  setSelectedId(id);
+                  setMobileInspectorOpen(true);
+                }}
+                focusTrigger={focusTrigger}
+                strikes={strikes}
+                nowMs={nowMs}
+              />
+            </div>
+
+            {/* Desktop Right Command Inspector */}
+            <aside className="hidden lg:block w-[370px] xl:w-[400px] shrink-0 border-l border-slate-800/90 h-full overflow-hidden">
+              <TerritoryInspector
+                lang={lang}
+                meta={selectedMeta}
+                state={selectedState}
+                territories={territories}
+                player={player}
+                foundryAttackBonus={rates.foundryAttackBonus}
+                nowMs={nowMs}
+                onSelectTerritory={handleLocateTerritory}
+                onAttack={handleAttackTerritory}
+                onReinforce={handleReinforceTerritory}
+                onSimulateCounterAttack={handleSimulateCounterAttack}
+                onLaunchCampaign={handleLaunchCampaign}
+                onUpgradeBuilding={handleUpgradeBuilding}
+                onSpeedUpBuilding={handleSpeedUpBuilding}
+                onResetCooldown={handleResetCooldown}
+                onDeployGarrison={handleDeployGarrison}
+                onRecallGarrison={handleRecallGarrison}
+                onRecruitTroops={handleRecruitTroops}
+              />
+            </aside>
+
+            {/* Mobile Slide-up Drawer Inspector */}
+            {mobileInspectorOpen && selectedMeta && (
+              <div className="lg:hidden fixed inset-x-0 bottom-14 top-28 z-40 bg-[#111B29] border-t border-slate-700 shadow-2xl rounded-t-2xl overflow-hidden">
+                <TerritoryInspector
+                  lang={lang}
+                  meta={selectedMeta}
+                  state={selectedState}
+                  territories={territories}
+                  player={player}
+                  foundryAttackBonus={rates.foundryAttackBonus}
+                  nowMs={nowMs}
+                  onCloseMobile={() => setMobileInspectorOpen(false)}
+                  onSelectTerritory={handleLocateTerritory}
+                  onAttack={handleAttackTerritory}
+                  onReinforce={handleReinforceTerritory}
+                  onSimulateCounterAttack={handleSimulateCounterAttack}
+                  onLaunchCampaign={handleLaunchCampaign}
+                  onUpgradeBuilding={handleUpgradeBuilding}
+                  onSpeedUpBuilding={handleSpeedUpBuilding}
+                  onResetCooldown={handleResetCooldown}
+                  onDeployGarrison={handleDeployGarrison}
+                  onRecallGarrison={handleRecallGarrison}
+                  onRecruitTroops={handleRecruitTroops}
+                />
+              </div>
+            )}
+          </div>
+        )}
+
+        {activeTab === 'alliance' && (
+          <div className="h-full overflow-y-auto pb-16 md:pb-6">
+            <AlliancePanel
+              lang={lang}
+              player={player}
+              alliances={alliances}
+              campaigns={campaigns}
+              nowMs={nowMs}
+              onCreateAlliance={handleCreateAlliance}
+              onJoinAlliance={handleJoinAlliance}
+              onLeaveAlliance={handleLeaveAlliance}
+              onPledgeCampaign={handlePledgeCampaign}
+              onExecuteCampaign={handleExecuteCampaign}
+              onLocateTerritory={handleLocateTerritory}
+            />
+          </div>
+        )}
+
+        {activeTab === 'reports' && (
+          <div className="h-full overflow-y-auto pb-16 md:pb-6">
+            <ReportsPanel
+              lang={lang}
+              reports={reports}
+              onLocateTerritory={handleLocateTerritory}
+            />
+          </div>
+        )}
+
+        {activeTab === 'leaderboard' && (
+          <div className="h-full overflow-y-auto pb-16 md:pb-6">
+            <LeaderboardPanel
+              lang={lang}
+              players={allPlayers}
+              currentPlayer={player}
+              alliances={alliances}
+              territories={territories}
+            />
+          </div>
+        )}
+
+        {activeTab === 'shop' && (
+          <div className="h-full overflow-y-auto pb-16 md:pb-6">
+            <ShopPanel
+              lang={lang}
+              player={player}
+              onClaimPack={handleClaimPack}
+              onRecruitElite={handleRecruitElite}
+              onBuySpeedupPack={handleBuySpeedupPack}
+            />
+          </div>
+        )}
+
+        {/* Toast Notification */}
+        {toast && (
+          <div className="fixed bottom-18 md:bottom-5 left-1/2 -translate-x-1/2 z-50 pointer-events-none px-4">
+            <div
+              className={`px-4 py-2.5 rounded-lg text-xs font-semibold shadow-xl border backdrop-blur-md whitespace-nowrap ${
+                toast.tone === 'success'
+                  ? 'bg-emerald-950/95 border-emerald-500/60 text-emerald-200'
+                  : toast.tone === 'warn'
+                    ? 'bg-amber-950/95 border-amber-500/60 text-amber-200'
+                    : 'bg-slate-900/95 border-slate-700 text-slate-100'
+              }`}
+            >
+              {toast.text}
+            </div>
+          </div>
+        )}
+      </main>
+
+      {/* Mobile Bottom Navigation Bar (Cross-Platform Support) */}
+      <nav className="md:hidden h-14 shrink-0 bg-[#0F1826] border-t border-slate-800 grid grid-cols-5 z-40">
+        {navItems.map((item) => {
+          const Icon = item.icon;
+          const active = activeTab === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => {
+                setActiveTab(item.id);
+                setMobileInspectorOpen(false);
+              }}
+              className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium cursor-pointer ${
+                active ? 'text-amber-400' : 'text-slate-400'
+              }`}
+            >
+              <Icon className="w-4 h-4" />
+              <span className="truncate">{item.label}</span>
+            </button>
+          );
+        })}
+      </nav>
+
+      {/* Initial Faction Selection Modal */}
+      {needsSetup && (
+        <FactionSetupModal
+          lang={lang}
+          onChangeLang={handleChangeLang}
+          defaultName={authUser?.displayName?.slice(0, 16) || ''}
+          isSignedIn={!!authUser}
+          onSignInGoogle={handleSignIn}
+          onComplete={handleCompleteSetup}
+        />
+      )}
+    </div>
+  );
+}

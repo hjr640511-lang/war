@@ -1,0 +1,6 @@
+{
+  "name": "海峽爭霸 — 兩岸行政區領土戰",
+  "description": "即時兩岸行政區領土爭奪戰略遊戲，包含個人攻城冷卻、資源建築升級、兵力駐守防禦、聯盟共同戰役、即時戰報、戰力排行榜與繁簡雙語跨平台同步。",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
