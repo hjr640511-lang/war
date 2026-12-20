@@ -104,6 +104,7 @@ import {
   handleFirestoreError,
   OperationType,
 } from './lib/firebase';
+import { isLineBrowser, openGameOutsideLine } from './lib/lineBrowser';
 import type {
   ActiveTab,
   Alliance,
@@ -1644,6 +1645,10 @@ export default function App() {
   // Sign In with Google
   const handleSignIn = async () => {
     setSessionNotice('');
+    if (isLineBrowser()) {
+      openGameOutsideLine();
+      return;
+    }
     try {
       await signInWithPopup(auth, googleProvider);
     } catch (err) {
