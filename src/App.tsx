@@ -65,6 +65,13 @@ import {
   runAiWave,
 } from './lib/aiCommanders';
 import { tacticalAudio } from './lib/audio';
+import {
+  claimPlayerSession,
+  getDeviceId,
+  heartbeatPlayerSession,
+  releasePlayerSession,
+  sessionBelongsTo,
+} from './lib/deviceSession';
 import { applyElapsedResources } from './lib/resourceSave';
 import {
   auth,
@@ -253,6 +260,8 @@ export default function App() {
   const [authUser, setAuthUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [needsSetup, setNeedsSetup] = useState(false);
+  const [sessionChecking, setSessionChecking] = useState(false);
+  const [sessionNotice, setSessionNotice] = useState('');
 
   // Core game entities
   const [player, setPlayer] = useState<PlayerProfile>(() => {
@@ -314,6 +323,7 @@ export default function App() {
   const playersReadyRef = useRef(false);
   const resourceTickRef = useRef(false);
   const incomeCatchUpDoneRef = useRef(false);
+  const sessionHeldRef = useRef(false);
   const ratesRef = useRef({ goldPerMin: 35, steelPerMin: 28, supplyPerMin: 32 });
   const aiCloudEnabledRef = useRef(true);
   const aiSyncWarnedRef = useRef(false);
@@ -415,6 +425,69 @@ export default function App() {
     });
     return unsub;
   }, []);
+
+  // One account may be active on only one device.
+  useEffect(() => {
+    if (!authReady || !authUser) {
+      sessionHeldRef.current = false;
+      setSessionChecking(false);
+      return;
+    }
+
+    let cancelled = false;
+    const deviceId = getDeviceId();
+    const uid = authUser.uid;
+    setSessionChecking(true);
+
+    const loseSession = () => {
+      if (cancelled || !sessionHeldRef.current) return;
+      sessionHeldRef.current = false;
+      setSessionNotice(t(langRef.current, 'sessionTakenDesc'));
+      void signOut(auth);
+    };
+
+    void (async () => {
+      try {
+        await claimPlayerSession(uid, deviceId);
+        if (!cancelled) sessionHeldRef.current = true;
+      } catch (err) {
+        console.warn('Player session claim failed:', err);
+        // Until the session rules are deployed, keep the signed-in game usable.
+        if (!cancelled) sessionHeldRef.current = true;
+      } finally {
+        if (!cancelled) setSessionChecking(false);
+      }
+    })();
+
+    const unsub = onSnapshot(
+      doc(db, 'player_sessions', uid),
+      (snap) => {
+        if (!snap.exists() || !sessionHeldRef.current) return;
+        if (!sessionBelongsTo(snap.data(), deviceId)) loseSession();
+      },
+      () => {
+        // Missing session rules deny this listener. The claim fallback already kept play open.
+      }
+    );
+
+    const timer = window.setInterval(() => {
+      if (!sessionHeldRef.current) return;
+      void heartbeatPlayerSession(uid, deviceId)
+        .then((held) => {
+          if (!held) loseSession();
+        })
+        .catch(() => {
+          // Heartbeat is unavailable until the session rules are deployed.
+        });
+    }, 12000);
+
+    return () => {
+      cancelled = true;
+      sessionHeldRef.current = false;
+      unsub();
+      window.clearInterval(timer);
+    };
+  }, [authReady, authUser]);
 
   // Persist guest profile and local battlefield. Resource ticks happen every second,
   // so those writes are batched; other profile changes still save immediately.
@@ -632,7 +705,7 @@ export default function App() {
   // Helper: sync player document to Firestore when authenticated
   const syncPlayerToCloud = useCallback(
     async (nextPlayer: PlayerProfile, isCreate = false) => {
-      if (!authUser) return;
+      if (!authUser || !sessionHeldRef.current) return;
       const ref = doc(db, 'players', authUser.uid);
       const payload = {
         uid: authUser.uid,
@@ -722,7 +795,7 @@ export default function App() {
       nextTerritory: TerritoryState,
       action: 'combat' | 'capture' | 'garrison' | 'building'
     ) => {
-      if (!authUser) return;
+      if (!authUser || !sessionHeldRef.current) return;
       const ref = doc(db, 'territories', nextTerritory.id);
       const combatUpdate = {
         faction: nextTerritory.faction,
@@ -1056,7 +1129,7 @@ export default function App() {
 
     const timer = window.setInterval(() => {
       void (async () => {
-        if (needsSetupRef.current || !authUserRef.current || !playersReadyRef.current) return;
+        if (needsSetupRef.current || !authUserRef.current || !playersReadyRef.current || !sessionHeldRef.current) return;
         const uid = authUserRef.current.uid;
         if (aiCloudEnabledRef.current) {
           const claim = await claimSharedAiTick(uid);
@@ -1189,6 +1262,7 @@ export default function App() {
 
   // Sign In with Google
   const handleSignIn = async () => {
+    setSessionNotice('');
     try {
       await signInWithPopup(auth, googleProvider);
     } catch (err) {
@@ -1218,6 +1292,14 @@ export default function App() {
 
   const handleSignOut = async () => {
     try {
+      if (authUser) {
+        try {
+          await releasePlayerSession(authUser.uid, getDeviceId());
+        } catch (err) {
+          console.warn('Player session release failed:', err);
+        }
+      }
+      sessionHeldRef.current = false;
       await signOut(auth);
       showToast(lang === 'zh-TW' ? '已登出，請重新同步後再進入戰場' : '已退出，请重新同步后再进入战场', 'info');
     } catch (err) {
@@ -2502,17 +2584,18 @@ export default function App() {
         </div>
       )}
 
-      {(!authReady || !authUser) && (
+      {(!authReady || !authUser || sessionChecking) && (
         <SyncGateModal
           lang={lang}
-          checking={!authReady}
+          checking={!authReady || sessionChecking}
+          notice={sessionNotice || undefined}
           onChangeLang={handleChangeLang}
           onSignInGoogle={handleSignIn}
         />
       )}
 
       {/* Initial Faction Selection Modal */}
-      {authUser && needsSetup && (
+      {authUser && needsSetup && !sessionChecking && (
         <FactionSetupModal
           lang={lang}
           onChangeLang={handleChangeLang}
