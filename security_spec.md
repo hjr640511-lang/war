@@ -10,6 +10,8 @@
 5. **Terminal State Locking**: Once a `/campaigns/{campaignId}` document reaches `status == 'completed'` or `status == 'cancelled'`, no further updates are permitted.
 6. **Bounded & Strict Schema**: Every string has a strict `.size()` bound, every ID matches `^[a-zA-Z0-9_\-]+$`, every numeric field is bounded to prevent overflow/negative exploits, and every create/update strictly enforces `hasAll` / `hasOnly` / `affectedKeys().hasOnly(...)`.
 7. **Secure List Queries**: Every `allow list` rule explicitly evaluates `resource.data.visibility == 'public'` instead of blanket `isSignedIn()`.
+8. **Shared Battlefield Clock**: `/world_clock/ai` can advance only once every 6 seconds, and `/ai_commanders/{id}` accepts only `ai_` commander documents written by a verified user.
+9. **Alliance Succession**: A leader who leaves while members remain must transfer `leaderUid` to an existing member in the same update.
 
 ## 2. The "Dirty Dozen" Adversarial Payloads
 1. **Shadow Field Injection on Player Create**: Adding `isAdmin: true` to `/players/{uid}`. Must fail via `hasOnly`.

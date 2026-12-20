@@ -310,21 +310,33 @@ service cloud.firestore {
         && isValidAlliance(incoming())
         && incoming().id == existing().id
         && incoming().faction == existing().faction
-        && incoming().leaderUid == existing().leaderUid
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
           // Action A: Leader edits name / manifesto
           (
-            existing().leaderUid == request.auth.uid
+            incoming().leaderUid == existing().leaderUid
+            && existing().leaderUid == request.auth.uid
             && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'manifesto', 'updatedAt'])
           )
           ||
           // Action B: Member join / leave / power sync (strict +/-1 member delta)
           (
-            incoming().diff(existing()).affectedKeys().hasOnly(['memberCount', 'totalPower', 'updatedAt'])
+            incoming().leaderUid == existing().leaderUid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['memberCount', 'totalPower', 'updatedAt'])
             && incoming().memberCount >= existing().memberCount - 1
             && incoming().memberCount <= existing().memberCount + 1
+          )
+          ||
+          // Action C: Sitting leader leaves and transfers command
+          (
+            existing().leaderUid == request.auth.uid
+            && incoming().leaderUid != existing().leaderUid
+            && incoming().memberCount == existing().memberCount - 1
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'leaderUid', 'leaderName', 'memberCount', 'totalPower', 'updatedAt'
+            ])
+            && exists(/databases/$(database)/documents/alliances/$(allianceId)/members/$(incoming().leaderUid))
           )
         );
       allow delete: if isVerifiedUser()
@@ -356,13 +368,25 @@ service cloud.firestore {
         allow update: if isVerifiedUser()
           && isValidId(allianceId)
           && isValidId(memberId)
-          && memberId == request.auth.uid
           && isValidAllianceMember(incoming())
           && incoming().uid == existing().uid
-          && incoming().role == existing().role
           && incoming().joinedAt == existing().joinedAt
           && exists(/databases/$(database)/documents/alliances/$(allianceId))
-          && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'power']);
+          && (
+            (
+              memberId == request.auth.uid
+              && incoming().role == existing().role
+              && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'power'])
+            )
+            ||
+            (
+              get(/databases/$(database)/documents/alliances/$(allianceId)).data.leaderUid == request.auth.uid
+              && memberId != request.auth.uid
+              && existing().role == 'member'
+              && incoming().role == 'leader'
+              && incoming().diff(existing()).affectedKeys().hasOnly(['role'])
+            )
+          );
         allow delete: if isVerifiedUser()
           && isValidId(allianceId)
           && isValidId(memberId)
@@ -439,9 +463,85 @@ service cloud.firestore {
         && isValidId(reportId)
         && isValidBattleReport(incoming())
         && incoming().id == reportId
-        && incoming().attackerUid == request.auth.uid
-        && incoming().createdAt == request.time;
+        && incoming().createdAt == request.time
+        && (
+          incoming().attackerUid == request.auth.uid
+          || (
+            incoming().attackerUid.matches('^ai_[a-zA-Z0-9_\\-]+$')
+            && incoming().type in ['attack', 'capture']
+          )
+        );
       allow update, delete: if false;
+    }
+
+    function isValidAiCommander(data) {
+      return data.keys().hasAll([
+        'uid', 'displayName', 'faction', 'allianceId', 'allianceTag',
+        'gold', 'steel', 'supply', 'gems', 'speedups',
+        'infantry', 'armored', 'specOps', 'missiles', 'stealthWings',
+        'power', 'captures', 'attackCooldownUntil', 'lastResourceTick',
+        'lang', 'visibility', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'uid', 'displayName', 'faction', 'allianceId', 'allianceTag',
+        'gold', 'steel', 'supply', 'gems', 'speedups',
+        'infantry', 'armored', 'specOps', 'missiles', 'stealthWings',
+        'power', 'captures', 'attackCooldownUntil', 'lastResourceTick',
+        'lang', 'visibility', 'updatedAt'
+      ])
+      && data.uid.matches('^ai_[a-zA-Z0-9_\\-]+$')
+      && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 32
+      && isValidFaction(data.faction)
+      && data.allianceId == ''
+      && data.allianceTag == ''
+      && isNonNegNumber(data.gold, 99999999)
+      && isNonNegNumber(data.steel, 99999999)
+      && isNonNegNumber(data.supply, 99999999)
+      && data.gems == 0
+      && data.speedups == 0
+      && isNonNegNumber(data.infantry, 999999)
+      && isNonNegNumber(data.armored, 999999)
+      && isNonNegNumber(data.specOps, 99999)
+      && isNonNegNumber(data.missiles, 99999)
+      && isNonNegNumber(data.stealthWings, 99999)
+      && isNonNegNumber(data.power, 999999999)
+      && isNonNegNumber(data.captures, 999999)
+      && isNonNegNumber(data.attackCooldownUntil, 9999999999999)
+      && isNonNegNumber(data.lastResourceTick, 9999999999999)
+      && isValidLang(data.lang)
+      && data.visibility == 'public'
+      && data.updatedAt is timestamp;
+    }
+
+    // 6. Shared AI commanders
+    match /ai_commanders/{commanderId} {
+      allow get: if isValidId(commanderId) && (resource == null || existing().visibility == 'public');
+      allow list: if existing().visibility == 'public';
+      allow create, update: if isVerifiedUser()
+        && isValidId(commanderId)
+        && commanderId == incoming().uid
+        && isValidAiCommander(incoming())
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    // 7. Shared AI tick lease
+    match /world_clock/{clockId} {
+      allow get: if clockId == 'ai' && (resource == null || existing().visibility == 'public');
+      allow list: if false;
+      allow create: if isVerifiedUser()
+        && clockId == 'ai'
+        && incoming().keys().hasOnly(['lastTickAt', 'tickBy', 'visibility'])
+        && incoming().lastTickAt == request.time
+        && incoming().tickBy == request.auth.uid
+        && incoming().visibility == 'public';
+      allow update: if isVerifiedUser()
+        && clockId == 'ai'
+        && incoming().keys().hasOnly(['lastTickAt', 'tickBy', 'visibility'])
+        && incoming().lastTickAt == request.time
+        && incoming().tickBy == request.auth.uid
+        && incoming().visibility == 'public'
+        && request.time > existing().lastTickAt + duration.value(6, 's');
+      allow delete: if false;
     }
   }
 }

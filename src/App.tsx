@@ -5,9 +5,11 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocs,
   limit,
   onSnapshot,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
   updateDoc,
@@ -62,6 +64,7 @@ import {
   runAiWave,
 } from './lib/aiCommanders';
 import { tacticalAudio } from './lib/audio';
+import { applyElapsedResources } from './lib/resourceSave';
 import {
   auth,
   db,
@@ -307,6 +310,11 @@ export default function App() {
   const authUserRef = useRef(authUser);
   const aiTouchedAtRef = useRef<Record<string, number>>({});
   const resourceTickRef = useRef(false);
+  const incomeCatchUpDoneRef = useRef(false);
+  const ratesRef = useRef({ goldPerMin: 35, steelPerMin: 28, supplyPerMin: 32 });
+  const aiCloudEnabledRef = useRef(true);
+  const aiSyncWarnedRef = useRef(false);
+  const aiCommandersTouchedAtRef = useRef(0);
   territoriesRef.current = territories;
   aiCommandersRef.current = aiCommanders;
   alliancesRef.current = alliances;
@@ -383,9 +391,11 @@ export default function App() {
           const snap = await getDoc(ref);
           if (snap.exists()) {
             const data = snap.data() as PlayerProfile;
+            incomeCatchUpDoneRef.current = false;
             setPlayer({
               ...data,
-              lastResourceTick: Date.now(),
+              lastResourceTick:
+                typeof data.lastResourceTick === 'number' ? data.lastResourceTick : Date.now(),
             });
             setLang(data.lang === 'zh-CN' ? 'zh-CN' : 'zh-TW');
             setNeedsSetup(false);
@@ -471,6 +481,30 @@ export default function App() {
       }
     );
 
+    const unsubAiCommanders = onSnapshot(
+      query(collection(db, 'ai_commanders'), where('visibility', '==', 'public'), limit(20)),
+      (snap) => {
+        if (snap.empty) return;
+        if (Date.now() - aiCommandersTouchedAtRef.current < 4000) return;
+        const list: PlayerProfile[] = [];
+        snap.forEach((d) => {
+          const data = d.data() as PlayerProfile;
+          if (!isAiUid(data.uid)) return;
+          list.push({
+            ...data,
+            displayName: aiDisplayName(data.uid, langRef.current, data.displayName),
+            lang: langRef.current,
+          });
+        });
+        if (list.length === 0) return;
+        aiCommandersRef.current = list;
+        setAiCommanders(list);
+      },
+      (err) => {
+        console.warn('AI commanders listener warning:', err.message);
+      }
+    );
+
     const unsubPlayers = onSnapshot(
       query(collection(db, 'players'), where('visibility', '==', 'public'), limit(50)),
       (snap) => {
@@ -528,6 +562,7 @@ export default function App() {
 
     return () => {
       unsubTerritories();
+      unsubAiCommanders();
       unsubPlayers();
       unsubAlliances();
       unsubCampaigns();
@@ -535,17 +570,50 @@ export default function App() {
     };
   }, [authReady, authUser]);
 
+  useEffect(() => {
+    if (!authUser || needsSetup) return;
+    const rallying = campaigns.filter((camp) => camp.status === 'rallying');
+    if (rallying.length === 0) return;
+    let cancelled = false;
+    void Promise.all(
+      rallying.map(async (camp) => {
+        try {
+          const snap = await getDoc(doc(db, 'campaigns', camp.id, 'pledges', authUser.uid));
+          return snap.exists() ? camp.id : null;
+        } catch {
+          return null;
+        }
+      })
+    ).then((ids) => {
+      if (cancelled) return;
+      const found = ids.filter((id): id is string => Boolean(id));
+      if (found.length === 0) return;
+      setPledgedCampaignIds((prev) => Array.from(new Set([...prev, ...found])));
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [authUser, needsSetup, campaigns]);
+
   // Resource rates derived from controlled territories & buildings
   const rates = useMemo(
     () => computePlayerRates(player, territories, TERRITORY_META_MAP),
     [player, territories]
   );
+  ratesRef.current = rates;
 
-  // 1-second local UI clock + passive resource income ticker (never writes to Firestore on tick!)
+  useEffect(() => {
+    if (!authUser || needsSetup || incomeCatchUpDoneRef.current) return;
+    incomeCatchUpDoneRef.current = true;
+    setPlayer((prev) => applyElapsedResources(prev, ratesRef.current, Date.now()));
+  }, [authUser, needsSetup, territories]);
+
+  // 1-second local UI clock + passive resource income ticker.
   useEffect(() => {
     const timer = window.setInterval(() => {
       const now = Date.now();
       setNowMs(now);
+      if (authUserRef.current && !needsSetupRef.current && !incomeCatchUpDoneRef.current) return;
       resourceTickRef.current = true;
       setPlayer((prev) => ({
         ...prev,
@@ -582,7 +650,8 @@ export default function App() {
         power: Math.floor(nextPlayer.power),
         captures: Math.floor(nextPlayer.captures),
         attackCooldownUntil: Math.floor(nextPlayer.attackCooldownUntil),
-        lastResourceTick: Date.now(),
+        lastResourceTick:
+          typeof nextPlayer.lastResourceTick === 'number' ? nextPlayer.lastResourceTick : Date.now(),
         lang: nextPlayer.lang,
         visibility: 'public' as const,
       };
@@ -623,6 +692,26 @@ export default function App() {
     },
     [authUser]
   );
+
+  useEffect(() => {
+    if (!authReady || !authUser || needsSetup) return;
+    const savePlayer = () => {
+      if (!incomeCatchUpDoneRef.current) return;
+      void syncPlayerToCloud(playerRef.current);
+    };
+    const timer = window.setInterval(savePlayer, 20000);
+    const onHide = () => {
+      if (document.visibilityState === 'hidden') savePlayer();
+    };
+    window.addEventListener('pagehide', savePlayer);
+    document.addEventListener('visibilitychange', onHide);
+    return () => {
+      savePlayer();
+      window.clearInterval(timer);
+      window.removeEventListener('pagehide', savePlayer);
+      document.removeEventListener('visibilitychange', onHide);
+    };
+  }, [authReady, authUser, needsSetup, syncPlayerToCloud]);
 
   // Helper: sync territory document (creates if sparse overlay doesn't exist yet, else updates action-scoped keys)
   const syncTerritoryToCloud = useCallback(
@@ -786,64 +875,214 @@ export default function App() {
   );
 
   // Both factions field AI commanders that attack, capture, and shore up damaged regions.
+  // One signed-in client claims each shared tick so every player sees the same battlefield.
   useEffect(() => {
-    const timer = window.setInterval(() => {
-      if (needsSetupRef.current || !authUserRef.current) return;
-      const now = Date.now();
-      const currentLang = langRef.current;
-      const result = runAiWave(
-        aiCommandersRef.current,
-        territoriesRef.current,
-        currentLang,
-        playerRef.current.uid,
-        now,
-        () => makeId('ai')
+    const warnAiSync = () => {
+      if (aiSyncWarnedRef.current) return;
+      aiSyncWarnedRef.current = true;
+      showToast(
+        langRef.current === 'zh-TW'
+          ? '共用戰場暫時無法同步，目前先在本機推進戰況'
+          : '共用战场暂时无法同步，目前先在本机推进战况',
+        'warn'
       );
-      if (result.touchedIds.length === 0) return;
+    };
 
-      const previousTerritories = territoriesRef.current;
-      aiCommandersRef.current = result.commanders;
-      territoriesRef.current = result.territories;
-      for (const id of result.touchedIds) aiTouchedAtRef.current[id] = now;
+    const claimSharedAiTick = async (uid: string): Promise<'claimed' | 'wait' | 'denied'> => {
+      const ref = doc(db, 'world_clock', 'ai');
+      try {
+        const claimed = await runTransaction(db, async (tx) => {
+          const snap = await tx.get(ref);
+          if (!snap.exists()) {
+            tx.set(ref, {
+              lastTickAt: serverTimestamp(),
+              tickBy: uid,
+              visibility: 'public',
+            });
+            return true;
+          }
+          const last = readTimeMs(snap.data().lastTickAt);
+          if (Date.now() - last < 6000) return false;
+          tx.update(ref, {
+            lastTickAt: serverTimestamp(),
+            tickBy: uid,
+          });
+          return true;
+        });
+        return claimed ? 'claimed' : 'wait';
+      } catch (err) {
+        console.warn('Shared AI tick claim failed:', err);
+        return 'denied';
+      }
+    };
 
-      setAiCommanders(result.commanders);
-      setTerritories(result.territories);
-      if (result.reports.length > 0) {
-        setReports((prev) => [...result.reports, ...prev].slice(0, 40));
+    const persistAiWave = async (
+      commanders: PlayerProfile[],
+      territories: Record<string, TerritoryState>,
+      touchedIds: string[],
+      reportsToWrite: BattleReport[]
+    ) => {
+      const batch = writeBatch(db);
+      for (const commander of commanders) {
+        batch.set(doc(db, 'ai_commanders', commander.uid), {
+          uid: commander.uid,
+          displayName: commander.displayName,
+          faction: commander.faction,
+          allianceId: '',
+          allianceTag: '',
+          gold: Math.floor(commander.gold),
+          steel: Math.floor(commander.steel),
+          supply: Math.floor(commander.supply),
+          gems: 0,
+          speedups: 0,
+          infantry: Math.floor(commander.infantry),
+          armored: Math.floor(commander.armored),
+          specOps: Math.floor(commander.specOps),
+          missiles: Math.floor(commander.missiles),
+          stealthWings: Math.floor(commander.stealthWings),
+          power: Math.floor(commander.power),
+          captures: Math.floor(commander.captures),
+          attackCooldownUntil: Math.floor(commander.attackCooldownUntil),
+          lastResourceTick: Math.floor(commander.lastResourceTick),
+          lang: commander.lang,
+          visibility: 'public',
+          updatedAt: serverTimestamp(),
+        });
       }
-      for (const strike of result.strikes) {
-        triggerStrikeFx(
-          strike.territoryId,
-          strike.faction,
-          strike.damage,
-          strike.captured,
-          false,
-          false,
-          strike.launchFromId
-        );
+      for (const report of reportsToWrite) {
+        batch.set(doc(db, 'battle_reports', report.id), {
+          id: report.id,
+          type: report.type,
+          territoryId: report.territoryId,
+          territoryNameTw: report.territoryNameTw,
+          territoryNameCn: report.territoryNameCn,
+          attackerUid: report.attackerUid,
+          attackerName: report.attackerName,
+          attackerFaction: report.attackerFaction,
+          allianceTag: report.allianceTag,
+          defenderFaction: report.defenderFaction,
+          damage: report.damage,
+          remainingHp: report.remainingHp,
+          captured: report.captured,
+          visibility: 'public',
+          createdAt: serverTimestamp(),
+        });
       }
-      if (result.capturedIds.length > 0) {
-        tacticalAudio.playCapture();
-        announceNewlyUnlocked(previousTerritories, result.territories);
-        const lostId = result.lostPlayerTerritoryIds[0];
-        const capturedId = lostId ?? result.capturedIds[0];
-        const meta = TERRITORY_META_MAP[capturedId];
-        if (meta) {
-          const regionName = currentLang === 'zh-TW' ? meta.nameTw : meta.nameCn;
-          if (lostId) {
-            showToast(`${t(currentLang, 'toastDefenseLost')}：${regionName}`, 'warn');
-          } else {
-            const captor = result.reports.find((report) => report.territoryId === capturedId && report.captured);
-            const captorName = captor?.attackerName || '';
-            showToast(
-              currentLang === 'zh-TW'
-                ? `${captorName} 佔領 ${regionName}`
-                : `${captorName} 占领 ${regionName}`,
-              'info'
-            );
+      await batch.commit();
+      await Promise.all(
+        touchedIds.map(async (id) => {
+          const nextTerritory = territories[id];
+          if (!nextTerritory) return;
+          const ref = doc(db, 'territories', id);
+          const combatUpdate = {
+            faction: nextTerritory.faction,
+            ownerUid: nextTerritory.ownerUid,
+            ownerName: nextTerritory.ownerName,
+            allianceId: nextTerritory.allianceId,
+            allianceTag: nextTerritory.allianceTag,
+            controlHp: Math.floor(nextTerritory.controlHp),
+            garrisonPower: Math.floor(nextTerritory.garrisonPower),
+            garrisonCount: Math.floor(nextTerritory.garrisonCount),
+            garrisonOwnerUid: nextTerritory.garrisonOwnerUid,
+            garrisonOwnerName: nextTerritory.garrisonOwnerName,
+            updatedAt: serverTimestamp(),
+          };
+          try {
+            await updateDoc(ref, combatUpdate);
+          } catch {
+            await setDoc(ref, territoryCloudDocument(nextTerritory));
+          }
+        })
+      );
+    };
+
+    const timer = window.setInterval(() => {
+      void (async () => {
+        if (needsSetupRef.current || !authUserRef.current) return;
+        const uid = authUserRef.current.uid;
+        if (aiCloudEnabledRef.current) {
+          const claim = await claimSharedAiTick(uid);
+          if (claim === 'wait') return;
+          if (claim === 'denied') {
+            aiCloudEnabledRef.current = false;
+            warnAiSync();
           }
         }
-      }
+
+        const now = Date.now();
+        const currentLang = langRef.current;
+        const result = runAiWave(
+          aiCommandersRef.current,
+          territoriesRef.current,
+          currentLang,
+          playerRef.current.uid,
+          now,
+          () => makeId('ai')
+        );
+        const commandersChanged = result.commanders.some((commander) => {
+          const prev = aiCommandersRef.current.find((item) => item.uid === commander.uid);
+          return (
+            !prev ||
+            prev.attackCooldownUntil !== commander.attackCooldownUntil ||
+            prev.captures !== commander.captures
+          );
+        });
+        if (result.touchedIds.length === 0 && result.reports.length === 0 && !commandersChanged) return;
+
+        const previousTerritories = territoriesRef.current;
+        aiCommandersRef.current = result.commanders;
+        territoriesRef.current = result.territories;
+        aiCommandersTouchedAtRef.current = now;
+        for (const id of result.touchedIds) aiTouchedAtRef.current[id] = now;
+
+        setAiCommanders(result.commanders);
+        setTerritories(result.territories);
+        if (result.reports.length > 0) {
+          setReports((prev) => [...result.reports, ...prev].slice(0, 40));
+        }
+        for (const strike of result.strikes) {
+          triggerStrikeFx(
+            strike.territoryId,
+            strike.faction,
+            strike.damage,
+            strike.captured,
+            false,
+            false,
+            strike.launchFromId
+          );
+        }
+        if (result.capturedIds.length > 0) {
+          tacticalAudio.playCapture();
+          announceNewlyUnlocked(previousTerritories, result.territories);
+          const lostId = result.lostPlayerTerritoryIds[0];
+          const capturedId = lostId ?? result.capturedIds[0];
+          const meta = TERRITORY_META_MAP[capturedId];
+          if (meta) {
+            const regionName = currentLang === 'zh-TW' ? meta.nameTw : meta.nameCn;
+            if (lostId) {
+              showToast(`${t(currentLang, 'toastDefenseLost')}：${regionName}`, 'warn');
+            } else {
+              const captor = result.reports.find((report) => report.territoryId === capturedId && report.captured);
+              const captorName = captor?.attackerName || '';
+              showToast(
+                currentLang === 'zh-TW'
+                  ? `${captorName} 佔領 ${regionName}`
+                  : `${captorName} 占领 ${regionName}`,
+                'info'
+              );
+            }
+          }
+        }
+
+        if (!aiCloudEnabledRef.current) return;
+        try {
+          await persistAiWave(result.commanders, result.territories, result.touchedIds, result.reports);
+        } catch (err) {
+          console.warn('Shared AI wave sync failed:', err);
+          aiCloudEnabledRef.current = false;
+          warnAiSync();
+        }
+      })();
     }, 6500);
     return () => window.clearInterval(timer);
   }, [announceNewlyUnlocked, showToast, triggerStrikeFx]);
@@ -931,6 +1170,7 @@ export default function App() {
     const nextPlayer = makeDefaultPlayer(authUser.uid, displayName, faction, lang);
     setPlayer(nextPlayer);
     setNeedsSetup(false);
+    incomeCatchUpDoneRef.current = true;
     setSelectedId(faction === 'TW' ? 'cn_fujian' : 'tw_kinmen');
     await syncPlayerToCloud(nextPlayer, true);
   };
@@ -1286,6 +1526,10 @@ export default function App() {
   // ==================== ALLIANCE & JOINT CAMPAIGN HANDLERS ====================
 
   const handleCreateAlliance = async (name: string, tag: string, manifesto: string) => {
+    if (player.allianceId) {
+      showToast(lang === 'zh-TW' ? '你已在聯盟中，請先退出再建立新聯盟' : '你已在联盟中，请先退出再建立新联盟', 'warn');
+      return;
+    }
     const id = makeId('ally');
     const newAlliance: Alliance = {
       id,
@@ -1346,6 +1590,10 @@ export default function App() {
   };
 
   const handleJoinAlliance = async (alliance: Alliance) => {
+    if (player.allianceId) {
+      showToast(lang === 'zh-TW' ? '你已在聯盟中，請先退出再加入其他聯盟' : '你已在联盟中，请先退出再加入其他联盟', 'warn');
+      return;
+    }
     if (alliance.faction !== player.faction) {
       showToast(lang === 'zh-TW' ? '只能加入同陣營聯盟' : '只能加入同阵营联盟', 'warn');
       return;
@@ -1399,6 +1647,26 @@ export default function App() {
       allianceId: '',
       allianceTag: '',
     };
+
+    let successor: { uid: string; displayName: string } | null = null;
+    if (authUser && currentAlliance && currentAlliance.leaderUid === authUser.uid && currentAlliance.memberCount > 1) {
+      try {
+        const memberSnap = await getDocs(collection(db, 'alliances', oldId, 'members'));
+        const others = memberSnap.docs
+          .map((item) => item.data() as { uid: string; displayName: string })
+          .filter((item) => item.uid !== authUser.uid);
+        successor = others[0] || null;
+      } catch (err) {
+        console.error('Failed loading alliance members:', err);
+        showToast(lang === 'zh-TW' ? '無法移交盟主，請稍後再退出' : '无法移交盟主，请稍后再退出', 'warn');
+        return;
+      }
+      if (!successor) {
+        showToast(lang === 'zh-TW' ? '找不到可接任的成員，請稍後再退出' : '找不到可接任的成员，请稍后再退出', 'warn');
+        return;
+      }
+    }
+
     setPlayer(nextPlayer);
 
     if (currentAlliance) {
@@ -1410,6 +1678,8 @@ export default function App() {
             a.id === oldId
               ? {
                   ...a,
+                  leaderUid: successor?.uid || a.leaderUid,
+                  leaderName: successor?.displayName || a.leaderName,
                   memberCount: Math.max(1, a.memberCount - 1),
                   totalPower: Math.max(0, a.totalPower - player.power),
                 }
@@ -1421,10 +1691,23 @@ export default function App() {
 
     if (authUser && currentAlliance) {
       try {
-        await deleteDoc(doc(db, 'alliances', oldId, 'members', authUser.uid));
         if (currentAlliance.leaderUid === authUser.uid && currentAlliance.memberCount <= 1) {
+          await deleteDoc(doc(db, 'alliances', oldId, 'members', authUser.uid));
           await deleteDoc(doc(db, 'alliances', oldId));
+        } else if (successor) {
+          const batch = writeBatch(db);
+          batch.update(doc(db, 'alliances', oldId, 'members', successor.uid), { role: 'leader' });
+          batch.update(doc(db, 'alliances', oldId), {
+            leaderUid: successor.uid,
+            leaderName: successor.displayName,
+            memberCount: Math.max(1, currentAlliance.memberCount - 1),
+            totalPower: Math.max(0, Math.floor(currentAlliance.totalPower - player.power)),
+            updatedAt: serverTimestamp(),
+          });
+          batch.delete(doc(db, 'alliances', oldId, 'members', authUser.uid));
+          await batch.commit();
         } else {
+          await deleteDoc(doc(db, 'alliances', oldId, 'members', authUser.uid));
           await updateDoc(doc(db, 'alliances', oldId), {
             memberCount: Math.max(1, currentAlliance.memberCount - 1),
             totalPower: Math.max(0, Math.floor(currentAlliance.totalPower - player.power)),
@@ -1522,6 +1805,18 @@ export default function App() {
       showToast(lang === 'zh-TW' ? '你已響應過這場集結' : '你已响应过这场集结', 'warn');
       return;
     }
+    if (authUser) {
+      try {
+        const pledgeSnap = await getDoc(doc(db, 'campaigns', camp.id, 'pledges', authUser.uid));
+        if (pledgeSnap.exists()) {
+          setPledgedCampaignIds((prev) => (prev.includes(camp.id) ? prev : [...prev, camp.id]));
+          showToast(lang === 'zh-TW' ? '你已響應過這場集結' : '你已响应过这场集结', 'warn');
+          return;
+        }
+      } catch (err) {
+        console.warn('Pledge lookup warning:', err);
+      }
+    }
     if (camp.rallyEndsAt <= Date.now()) {
       showToast(lang === 'zh-TW' ? '集結已結束，無法再響應' : '集结已结束，无法再响应', 'warn');
       return;
@@ -1547,6 +1842,14 @@ export default function App() {
 
     if (authUser) {
       try {
+        await setDoc(doc(db, 'campaigns', camp.id, 'pledges', authUser.uid), {
+          uid: authUser.uid,
+          displayName: player.displayName,
+          allianceId: camp.allianceId,
+          powerContributed: addedPower,
+          visibility: 'public',
+          pledgedAt: serverTimestamp(),
+        });
         await updateDoc(doc(db, 'campaigns', camp.id), {
           rallyPower: nextPower,
           participantCount: nextCount,
@@ -1572,13 +1875,47 @@ export default function App() {
       showToast(lang === 'zh-TW' ? '集結尚未結束，請等待倒數完成' : '集结尚未结束，请等待倒数完成', 'warn');
       return;
     }
+    const cancelCampaign = async (message: string) => {
+      setCampaigns((prev) => prev.map((c) => (c.id === camp.id ? { ...c, status: 'cancelled' } : c)));
+      showToast(message, 'warn');
+      if (!authUser) return;
+      try {
+        await updateDoc(doc(db, 'campaigns', camp.id), {
+          status: 'cancelled',
+          rallyPower: camp.rallyPower,
+          participantCount: camp.participantCount,
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `campaigns/${camp.id}`);
+      }
+    };
+
     if (target.faction === camp.faction) {
-      showToast(lang === 'zh-TW' ? '目標已由己方控制，取消總攻' : '目标已由己方控制，取消总攻', 'warn');
+      await cancelCampaign(lang === 'zh-TW' ? '目標已由己方控制，取消總攻' : '目标已由己方控制，取消总攻');
       return;
     }
     const campEligibility = getAttackEligibility(camp.targetTerritoryId, camp.faction, territories);
     if (!campEligibility.canAttack) {
-      showToast(t(lang, 'toastNeedSeaRange'), 'warn');
+      if (campEligibility.reason === 'inland_locked') {
+        await cancelCampaign(t(lang, 'toastCannotAttackLocked'));
+      } else if (campEligibility.reason === 'need_coastal_port') {
+        showToast(t(lang, 'toastNeedCoastalPort'), 'warn');
+      } else if (campEligibility.reason === 'need_sea_range') {
+        showToast(t(lang, 'toastNeedSeaRange'), 'warn');
+      } else if (campEligibility.reason === 'need_land_adjacency') {
+        showToast(t(lang, 'toastNeedAdjacency'), 'warn');
+      } else {
+        showToast(t(lang, 'toastNeedSeaRange'), 'warn');
+      }
+      return;
+    }
+    if (player.attackCooldownUntil > Date.now()) {
+      showToast(t(lang, 'toastCooldownWait'), 'warn');
+      return;
+    }
+    if (player.supply < 35) {
+      showToast(t(lang, 'toastNotEnoughRes'), 'warn');
       return;
     }
 
@@ -1618,8 +1955,10 @@ export default function App() {
 
     const nextPlayer: PlayerProfile = {
       ...player,
+      supply: player.supply - 35,
       captures: player.captures + (captured ? 1 : 0),
       gold: player.gold + 260,
+      attackCooldownUntil: Date.now() + rates.personalCdSec * 1000,
     };
     nextPlayer.power = computePlayerCombatPower(nextPlayer);
     setPlayer(nextPlayer);
