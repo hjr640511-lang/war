@@ -3,7 +3,8 @@ import type { Timestamp } from 'firebase/firestore';
 export type Faction = 'TW' | 'CN';
 export type Lang = 'zh-TW' | 'zh-CN';
 export type BuildingKey = 'finance' | 'foundry' | 'depot' | 'fortress';
-export type ActiveTab = 'map' | 'alliance' | 'reports' | 'leaderboard' | 'shop';
+export type ActiveTab = 'map' | 'alliance' | 'reports' | 'chat' | 'leaderboard' | 'shop';
+export type ChatChannel = 'faction' | 'alliance';
 
 export interface TerritoryMeta {
   id: string;
@@ -148,6 +149,19 @@ export interface BattleReport {
   damage: number;
   remainingHp: number;
   captured: boolean;
+  visibility: 'public';
+  createdAt?: Timestamp | number | null;
+}
+
+export interface ChatMessage {
+  id: string;
+  channel: ChatChannel;
+  channelId: string;
+  faction: Faction;
+  senderUid: string;
+  senderName: string;
+  allianceTag: string;
+  text: string;
   visibility: 'public';
   createdAt?: Timestamp | number | null;
 }

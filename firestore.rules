@@ -557,7 +557,81 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // 7. Shared AI tick lease
+    function playerDoc() {
+      return get(/databases/$(database)/documents/players/$(request.auth.uid)).data;
+    }
+
+    function isValidChatMessage(data) {
+      return data.keys().hasAll([
+        'id', 'channel', 'channelId', 'faction', 'senderUid', 'senderName',
+        'allianceTag', 'text', 'visibility', 'createdAt'
+      ]) && data.keys().hasOnly([
+        'id', 'channel', 'channelId', 'faction', 'senderUid', 'senderName',
+        'allianceTag', 'text', 'visibility', 'createdAt'
+      ])
+      && isValidId(data.id)
+      && data.channel in ['faction', 'alliance']
+      && data.channelId is string && data.channelId.size() >= 1 && data.channelId.size() <= 128
+      && isValidFaction(data.faction)
+      && isValidId(data.senderUid)
+      && data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 32
+      && data.allianceTag is string && data.allianceTag.size() <= 8
+      && data.text is string && data.text.size() >= 1 && data.text.size() <= 160
+      && data.visibility == 'public'
+      && data.createdAt is timestamp;
+    }
+
+    function canReadFactionChat(factionId) {
+      return isVerifiedUser()
+        && isValidFaction(factionId)
+        && exists(/databases/$(database)/documents/players/$(request.auth.uid))
+        && playerDoc().faction == factionId;
+    }
+
+    function canReadAllianceChat(allianceId) {
+      return isVerifiedUser()
+        && isValidId(allianceId)
+        && exists(/databases/$(database)/documents/alliances/$(allianceId)/members/$(request.auth.uid));
+    }
+
+    // 7. Faction chat (same-faction commanders only)
+    match /faction_chats/{factionId}/messages/{messageId} {
+      allow get: if canReadFactionChat(factionId) && (resource == null || existing().visibility == 'public');
+      allow list: if canReadFactionChat(factionId) && existing().visibility == 'public';
+      allow create: if canReadFactionChat(factionId)
+        && isValidId(messageId)
+        && isValidChatMessage(incoming())
+        && incoming().id == messageId
+        && incoming().channel == 'faction'
+        && incoming().channelId == factionId
+        && incoming().faction == factionId
+        && incoming().senderUid == request.auth.uid
+        && incoming().senderName == playerDoc().displayName
+        && incoming().allianceTag == playerDoc().allianceTag
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // 8. Alliance chat (current alliance members only)
+    match /alliance_chats/{allianceId}/messages/{messageId} {
+      allow get: if canReadAllianceChat(allianceId) && (resource == null || existing().visibility == 'public');
+      allow list: if canReadAllianceChat(allianceId) && existing().visibility == 'public';
+      allow create: if canReadAllianceChat(allianceId)
+        && isValidId(messageId)
+        && isValidChatMessage(incoming())
+        && incoming().id == messageId
+        && incoming().channel == 'alliance'
+        && incoming().channelId == allianceId
+        && incoming().faction == playerDoc().faction
+        && incoming().senderUid == request.auth.uid
+        && incoming().senderName == playerDoc().displayName
+        && incoming().allianceTag == playerDoc().allianceTag
+        && incoming().createdAt == request.time
+        && playerDoc().allianceId == allianceId;
+      allow update, delete: if false;
+    }
+
+    // 9. Shared AI tick lease
     match /world_clock/{clockId} {
       allow get: if clockId == 'ai' && (resource == null || existing().visibility == 'public');
       allow list: if false;

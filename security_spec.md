@@ -10,6 +10,7 @@
 5. **Terminal State Locking**: Once a `/campaigns/{campaignId}` document reaches `status == 'completed'` or `status == 'cancelled'`, no further updates are permitted.
 6. **Bounded & Strict Schema**: Every string has a strict `.size()` bound, every ID matches `^[a-zA-Z0-9_\-]+$`, every numeric field is bounded to prevent overflow/negative exploits, and every create/update strictly enforces `hasAll` / `hasOnly` / `affectedKeys().hasOnly(...)`.
 7. **Secure List Queries**: Every `allow list` rule explicitly evaluates `resource.data.visibility == 'public'` instead of blanket `isSignedIn()`.
+8. **Scoped Chat**: Faction chat is readable and writable only by verified commanders of that faction. Alliance chat is readable and writable only by current members of that alliance. Chat messages are append-only, sender identity must match the signed-in player document, and text is limited to 160 characters.
 8. **Shared Battlefield Clock**: `/world_clock/ai` can advance only once every 6 seconds, and `/ai_commanders/{id}` accepts only `ai_` commander documents written by a verified user.
 9. **Alliance Succession**: A leader who leaves while members remain must transfer `leaderUid` to an existing member in the same update.
 

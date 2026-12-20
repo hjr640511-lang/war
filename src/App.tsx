@@ -8,6 +8,7 @@ import {
   getDocs,
   limit,
   onSnapshot,
+  orderBy,
   query,
   runTransaction,
   serverTimestamp,
@@ -24,6 +25,7 @@ import {
   LogIn,
   LogOut,
   Map,
+  MessageSquare,
   ScrollText,
   ShoppingBag,
   Trophy,
@@ -31,6 +33,7 @@ import {
   VolumeX,
 } from 'lucide-react';
 import { AlliancePanel } from './components/AlliancePanel';
+import { ChatPanel } from './components/ChatPanel';
 import { FactionSetupModal } from './components/FactionSetupModal';
 import { SyncGateModal } from './components/SyncGateModal';
 import { LeaderboardPanel } from './components/LeaderboardPanel';
@@ -78,6 +81,8 @@ import type {
   Alliance,
   BattleReport,
   BuildingKey,
+  ChatChannel,
+  ChatMessage,
   Faction,
   JointCampaign,
   Lang,
@@ -233,7 +238,9 @@ function makeId(prefix: string): string {
   return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 }
 
-function readTimeMs(value: TerritoryState['updatedAt'] | BattleReport['createdAt']): number {
+function readTimeMs(
+  value: TerritoryState['updatedAt'] | BattleReport['createdAt'] | ChatMessage['createdAt']
+): number {
   if (typeof value === 'number') return value;
   if (value && typeof value === 'object' && 'toMillis' in value && typeof value.toMillis === 'function') {
     return value.toMillis();
@@ -247,6 +254,12 @@ export default function App() {
     return saved === 'zh-CN' ? 'zh-CN' : 'zh-TW';
   });
   const [activeTab, setActiveTab] = useState<ActiveTab>('map');
+  const [chatChannel, setChatChannel] = useState<ChatChannel>('faction');
+  const [factionMessages, setFactionMessages] = useState<ChatMessage[]>([]);
+  const [allianceMessages, setAllianceMessages] = useState<ChatMessage[]>([]);
+  const [chatSending, setChatSending] = useState(false);
+  const [chatLoadFailed, setChatLoadFailed] = useState(false);
+  const lastChatSentAtRef = useRef(0);
   const [muted, setMuted] = useState(false);
 
   // Auth state
@@ -456,6 +469,60 @@ export default function App() {
       // ignore quota errors
     }
   }, [player, authUser, needsSetup]);
+
+  useEffect(() => {
+    if (!authReady || !authUser || needsSetup) {
+      setFactionMessages([]);
+      return;
+    }
+    const unsub = onSnapshot(
+      query(
+        collection(db, 'faction_chats', player.faction, 'messages'),
+        where('visibility', '==', 'public'),
+        orderBy('createdAt', 'desc'),
+        limit(60)
+      ),
+      (snap) => {
+        const list: ChatMessage[] = [];
+        snap.forEach((d) => list.push(d.data() as ChatMessage));
+        list.sort((a, b) => readTimeMs(a.createdAt) - readTimeMs(b.createdAt));
+        setFactionMessages(list);
+        setChatLoadFailed(false);
+      },
+      (err) => {
+        console.warn('Faction chat listener warning:', err.message);
+        setChatLoadFailed(true);
+      }
+    );
+    return unsub;
+  }, [authReady, authUser, needsSetup, player.faction]);
+
+  useEffect(() => {
+    if (!authReady || !authUser || needsSetup || !player.allianceId) {
+      setAllianceMessages([]);
+      return;
+    }
+    const unsub = onSnapshot(
+      query(
+        collection(db, 'alliance_chats', player.allianceId, 'messages'),
+        where('visibility', '==', 'public'),
+        orderBy('createdAt', 'desc'),
+        limit(60)
+      ),
+      (snap) => {
+        const list: ChatMessage[] = [];
+        snap.forEach((d) => list.push(d.data() as ChatMessage));
+        list.sort((a, b) => readTimeMs(a.createdAt) - readTimeMs(b.createdAt));
+        setAllianceMessages(list);
+        setChatLoadFailed(false);
+      },
+      (err) => {
+        console.warn('Alliance chat listener warning:', err.message);
+        setChatLoadFailed(true);
+      }
+    );
+    return unsub;
+  }, [authReady, authUser, needsSetup, player.allianceId]);
 
   // Live Firestore subscriptions (public game collections bounded with where + limit)
   useEffect(() => {
@@ -2167,6 +2234,44 @@ export default function App() {
     setMobileInspectorOpen(true);
   }, []);
 
+  const handleSendChat = async (rawText: string) => {
+    const text = rawText.trim().slice(0, 160);
+    if (!text || !authUser || needsSetup) return;
+    if (chatChannel === 'alliance' && !player.allianceId) {
+      showToast(t(lang, 'chatNeedAlliance'), 'warn');
+      return;
+    }
+    const now = Date.now();
+    if (now - lastChatSentAtRef.current < 1500) {
+      showToast(t(lang, 'chatTooFast'), 'warn');
+      return;
+    }
+    const id = makeId('msg');
+    const channelId = chatChannel === 'alliance' ? player.allianceId : player.faction;
+    const collectionName = chatChannel === 'alliance' ? 'alliance_chats' : 'faction_chats';
+    setChatSending(true);
+    try {
+      await setDoc(doc(db, collectionName, channelId, 'messages', id), {
+        id,
+        channel: chatChannel,
+        channelId,
+        faction: player.faction,
+        senderUid: authUser.uid,
+        senderName: player.displayName,
+        allianceTag: player.allianceTag,
+        text,
+        visibility: 'public',
+        createdAt: serverTimestamp(),
+      });
+      lastChatSentAtRef.current = Date.now();
+    } catch (err) {
+      console.error('Failed sending chat message:', err);
+      showToast(t(lang, 'chatFailed'), 'warn');
+    } finally {
+      setChatSending(false);
+    }
+  };
+
   const handleLocateTerritory = (territoryId: string) => {
     setActiveTab('map');
     setSelectedId(territoryId);
@@ -2194,6 +2299,7 @@ export default function App() {
     { id: 'map', label: t(lang, 'navMap'), icon: Map },
     { id: 'alliance', label: t(lang, 'navAlliance'), icon: Flame },
     { id: 'reports', label: t(lang, 'navReports'), icon: ScrollText },
+    { id: 'chat', label: t(lang, 'navChat'), icon: MessageSquare },
     { id: 'leaderboard', label: t(lang, 'navLeaderboard'), icon: Trophy },
     { id: 'shop', label: t(lang, 'navShop'), icon: ShoppingBag },
   ];
@@ -2424,6 +2530,24 @@ export default function App() {
           </div>
         )}
 
+        {activeTab === 'chat' && (
+          <div className="h-full overflow-hidden pb-16 md:pb-0">
+            <ChatPanel
+              lang={lang}
+              player={player}
+              channel={chatChannel}
+              factionMessages={factionMessages}
+              allianceMessages={allianceMessages}
+              sending={chatSending}
+              loadFailed={chatLoadFailed}
+              onChangeChannel={setChatChannel}
+              onSend={(text) => {
+                void handleSendChat(text);
+              }}
+            />
+          </div>
+        )}
+
         {activeTab === 'leaderboard' && (
           <div className="h-full overflow-y-auto pb-16 md:pb-6">
             <LeaderboardPanel
@@ -2467,7 +2591,7 @@ export default function App() {
       </main>
 
       {/* Mobile Bottom Navigation Bar (Cross-Platform Support) */}
-      <nav className="md:hidden h-14 shrink-0 bg-[#0F1826] border-t border-slate-800 grid grid-cols-5 z-40">
+      <nav className="md:hidden h-14 shrink-0 bg-[#0F1826] border-t border-slate-800 grid grid-cols-6 z-40">
         {navItems.map((item) => {
           const Icon = item.icon;
           const active = activeTab === item.id;
