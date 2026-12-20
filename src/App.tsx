@@ -2711,9 +2711,9 @@ export default function App() {
   ];
 
   return (
-    <div className="h-screen flex flex-col bg-[#0B1420] text-slate-100 overflow-hidden">
+    <div className="h-dvh max-h-dvh flex flex-col bg-[#0B1420] text-slate-100 overflow-hidden">
       {/* Strict 3-Zone Top Bar Contract */}
-      <header className="h-14 shrink-0 flex items-center justify-between gap-8 px-4 sm:px-6 bg-[#0F1826] border-b border-slate-800/90 z-30">
+      <header className="min-h-14 shrink-0 flex items-center justify-between gap-8 px-4 sm:px-6 pt-[env(safe-area-inset-top)] bg-[#0F1826] border-b border-slate-800/90 z-30">
         {/* Zone 1: Single-line Brand Wordmark */}
         <button
           type="button"
@@ -2784,7 +2784,7 @@ export default function App() {
 
       {/* Workspace Resource & Tactical Toolbar */}
       <div className="shrink-0 bg-[#0D1624] border-b border-slate-800/80 px-4 sm:px-6 py-2 flex items-center justify-between gap-4 overflow-x-auto z-20">
-        <div className="flex items-center gap-4 sm:gap-5 text-xs font-mono-num whitespace-nowrap shrink-0">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 sm:gap-x-5 text-xs font-mono-num sm:whitespace-nowrap sm:shrink-0">
           <span className={player.faction === 'TW' ? 'text-blue-400 font-semibold' : 'text-red-400 font-semibold'}>
             {player.allianceTag ? `[${player.allianceTag}] ` : ''}
             {player.faction === 'TW' ? t(lang, 'factionTWShort') : t(lang, 'factionCNShort')}
@@ -2932,7 +2932,7 @@ export default function App() {
 
             {/* Mobile Slide-up Drawer Inspector */}
             {mobileInspectorOpen && selectedMeta && (
-              <div className="lg:hidden fixed inset-x-0 bottom-14 top-28 z-40 bg-[#111B29] border-t border-slate-700 shadow-2xl rounded-t-2xl overflow-hidden">
+              <div className="lg:hidden fixed inset-x-0 bottom-[calc(3.5rem+env(safe-area-inset-bottom))] top-28 z-40 bg-[#111B29] border-t border-slate-700 shadow-2xl rounded-t-2xl overflow-hidden">
                 <TerritoryInspector
                   lang={lang}
                   meta={selectedMeta}
@@ -3048,7 +3048,7 @@ export default function App() {
       </main>
 
       {/* Mobile Bottom Navigation Bar (Cross-Platform Support) */}
-      <nav className="md:hidden h-14 shrink-0 bg-[#0F1826] border-t border-slate-800 grid grid-cols-6 z-40">
+      <nav className="md:hidden min-h-14 shrink-0 bg-[#0F1826] border-t border-slate-800 grid grid-cols-6 z-40 pb-[env(safe-area-inset-bottom)]">
         {navItems.map((item) => {
           const Icon = item.icon;
           const active = activeTab === item.id;
