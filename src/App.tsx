@@ -8,6 +8,7 @@ import {
   getDocs,
   limit,
   onSnapshot,
+  orderBy,
   query,
   runTransaction,
   serverTimestamp,
@@ -85,6 +86,7 @@ import {
   aiDisplayName,
   createAiCommanders,
   isAiUid,
+  pickActivePlayerLeader,
   relabelAiCommanders,
   runAiWave,
 } from './lib/aiCommanders';
@@ -773,21 +775,37 @@ export default function App() {
       }
     );
 
-    const unsubReports = onSnapshot(
-      query(collection(db, 'battle_reports'), where('visibility', '==', 'public'), limit(40)),
-      (snap) => {
-        const list: BattleReport[] = [];
-        snap.forEach((d) => list.push(d.data() as BattleReport));
-        setReports((prev) => {
-          const cloudIds = new Set(list.map((item) => item.id));
-          const localAi = prev.filter((item) => item.id.startsWith('ai_') && !cloudIds.has(item.id));
-          const merged = [...localAi, ...list];
-          merged.sort((a, b) => readTimeMs(b.createdAt) - readTimeMs(a.createdAt));
-          return merged.slice(0, 40);
-        });
-      },
+    const applyReportSnap = (snap: { forEach: (fn: (d: { data: () => unknown }) => void) => void }) => {
+      const list: BattleReport[] = [];
+      snap.forEach((d) => list.push(d.data() as BattleReport));
+      setReports((prev) => {
+        const cloudIds = new Set(list.map((item) => item.id));
+        const localAi = prev.filter((item) => item.id.startsWith('ai_') && !cloudIds.has(item.id));
+        const merged = [...localAi, ...list];
+        merged.sort((a, b) => readTimeMs(b.createdAt) - readTimeMs(a.createdAt));
+        return merged.slice(0, 40);
+      });
+    };
+    let reportsClosed = false;
+    let unsubReports = () => {};
+    unsubReports = onSnapshot(
+      query(
+        collection(db, 'battle_reports'),
+        where('visibility', '==', 'public'),
+        orderBy('createdAt', 'desc'),
+        limit(40)
+      ),
+      applyReportSnap,
       (err) => {
         console.warn('Reports listener warning:', err.message);
+        if (reportsClosed) return;
+        unsubReports = onSnapshot(
+          query(collection(db, 'battle_reports'), where('visibility', '==', 'public'), limit(40)),
+          applyReportSnap,
+          (fallbackErr) => {
+            console.warn('Reports fallback listener warning:', fallbackErr.message);
+          }
+        );
       }
     );
 
@@ -797,6 +815,7 @@ export default function App() {
       unsubPlayers();
       unsubAlliances();
       unsubCampaigns();
+      reportsClosed = true;
       unsubReports();
     };
   }, [authReady, authUser]);
@@ -1297,7 +1316,9 @@ export default function App() {
       if (!windowNow.active || plagueDefeatedRef.current) return;
       if (!authUserRef.current || needsSetupRef.current || !playersReadyRef.current || !sessionHeldRef.current) return;
       const uid = authUserRef.current.uid;
-      const leaderUid = [uid, ...allPlayersRef.current.map((item) => item.uid)].sort()[0];
+      const leaderUid = pickActivePlayerLeader(uid, allPlayersRef.current, Date.now(), (value) =>
+        readTimeMs(value as TerritoryState['updatedAt'])
+      );
       if (leaderUid !== uid) return;
 
       const current = territoriesRef.current;
@@ -1478,32 +1499,38 @@ export default function App() {
           updatedAt: serverTimestamp(),
         });
       }
-      for (const report of reportsToWrite) {
-        batch.set(doc(db, 'battle_reports', report.id), {
-          id: report.id,
-          type: report.type,
-          territoryId: report.territoryId,
-          territoryNameTw: report.territoryNameTw,
-          territoryNameCn: report.territoryNameCn,
-          attackerUid: report.attackerUid,
-          attackerName: report.attackerName,
-          attackerFaction: report.attackerFaction,
-          allianceTag: report.allianceTag,
-          defenderFaction: report.defenderFaction,
-          damage: report.damage,
-          remainingHp: report.remainingHp,
-          captured: report.captured,
-          visibility: 'public',
-          createdAt: serverTimestamp(),
-        });
-      }
       try {
         await batch.commit();
       } catch (err) {
-        // Commander and report collections may be closed on the live database.
-        // Territory writes still have to land, or each screen keeps its own colors.
+        // Commander docs may be closed on the live database.
+        // Reports and territory writes still have to land on their own.
         console.warn('Shared AI commander sync failed:', err);
       }
+      await Promise.all(
+        reportsToWrite.map(async (report) => {
+          try {
+            await setDoc(doc(db, 'battle_reports', report.id), {
+              id: report.id,
+              type: report.type,
+              territoryId: report.territoryId,
+              territoryNameTw: report.territoryNameTw,
+              territoryNameCn: report.territoryNameCn,
+              attackerUid: report.attackerUid,
+              attackerName: report.attackerName,
+              attackerFaction: report.attackerFaction,
+              allianceTag: report.allianceTag,
+              defenderFaction: report.defenderFaction,
+              damage: report.damage,
+              remainingHp: report.remainingHp,
+              captured: report.captured,
+              visibility: 'public',
+              createdAt: serverTimestamp(),
+            });
+          } catch (err) {
+            console.warn('Shared AI report sync failed:', report.id, err);
+          }
+        })
+      );
       let territoryWriteFailed = false;
       await Promise.all(
         touchedIds.map(async (id) => {
@@ -1571,7 +1598,9 @@ export default function App() {
           }
         }
         if (!aiCloudEnabledRef.current) {
-          const leaderUid = [uid, ...allPlayersRef.current.map((item) => item.uid)].sort()[0];
+          const leaderUid = pickActivePlayerLeader(uid, allPlayersRef.current, Date.now(), (value) =>
+            readTimeMs(value as TerritoryState['updatedAt'])
+          );
           if (leaderUid !== uid) return;
         }
 

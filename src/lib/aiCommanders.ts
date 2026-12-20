@@ -14,6 +14,25 @@ export function isAiUid(uid: string): boolean {
   return uid.startsWith(AI_UID_PREFIX);
 }
 
+// Player profiles sync about every 20s. A longer window keeps a briefly quiet tab eligible.
+export const ACTIVE_PLAYER_MS = 90_000;
+
+export function pickActivePlayerLeader(
+  selfUid: string,
+  players: Array<{ uid: string; updatedAt?: unknown }>,
+  now: number,
+  readUpdatedAt: (value: unknown) => number
+): string {
+  const active = new Set<string>();
+  if (selfUid) active.add(selfUid);
+  for (const player of players) {
+    if (!player?.uid || isAiUid(player.uid)) continue;
+    const updated = readUpdatedAt(player.updatedAt);
+    if (updated > 0 && now - updated <= ACTIVE_PLAYER_MS) active.add(player.uid);
+  }
+  return [...active].sort()[0] ?? selfUid;
+}
+
 interface AiRosterEntry {
   uid: string;
   nameTw: string;
