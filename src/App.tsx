@@ -732,6 +732,26 @@ export default function App() {
       await signInWithPopup(auth, googleProvider);
     } catch (err) {
       console.error('Sign in failed:', err);
+      const code =
+        err && typeof err === 'object' && 'code' in err && typeof err.code === 'string' ? err.code : '';
+      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') return;
+      if (code === 'auth/unauthorized-domain') {
+        showToast(
+          lang === 'zh-TW'
+            ? '登入失敗：這個網址尚未加入 Firebase 授權網域'
+            : '登录失败：这个网址尚未加入 Firebase 授权网域',
+          'warn'
+        );
+        return;
+      }
+      if (code === 'auth/popup-blocked') {
+        showToast(
+          lang === 'zh-TW' ? '登入失敗：瀏覽器封鎖了登入視窗' : '登录失败：浏览器封锁了登录窗口',
+          'warn'
+        );
+        return;
+      }
+      showToast(lang === 'zh-TW' ? '登入同步失敗，請稍後再試' : '登录同步失败，请稍后再试', 'warn');
     }
   };
 
@@ -1793,7 +1813,7 @@ export default function App() {
         {toast && (
           <div className="fixed bottom-18 md:bottom-5 left-1/2 -translate-x-1/2 z-50 pointer-events-none px-4">
             <div
-              className={`px-4 py-2.5 rounded-lg text-xs font-semibold shadow-xl border backdrop-blur-md whitespace-nowrap ${
+              className={`px-4 py-2.5 rounded-lg text-xs font-semibold shadow-xl border backdrop-blur-md max-w-sm text-center ${
                 toast.tone === 'success'
                   ? 'bg-emerald-950/95 border-emerald-500/60 text-emerald-200'
                   : toast.tone === 'warn'
