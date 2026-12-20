@@ -557,7 +557,37 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // 7. Shared AI tick lease
+    // 7. One active browser session per signed-in account
+    match /player_sessions/{playerId} {
+      allow get: if isValidId(playerId)
+        && request.auth != null
+        && request.auth.uid == playerId
+        && (resource == null || existing().uid == playerId);
+      allow list: if false;
+      allow create: if isVerifiedUser()
+        && isValidId(playerId)
+        && playerId == request.auth.uid
+        && incoming().keys().hasOnly(['uid', 'deviceId', 'tabId', 'visibility', 'updatedAt'])
+        && incoming().uid == playerId
+        && incoming().deviceId is string && incoming().deviceId.size() >= 8 && incoming().deviceId.size() <= 80
+        && incoming().tabId is string && incoming().tabId.size() >= 8 && incoming().tabId.size() <= 80
+        && incoming().visibility == 'public'
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(playerId)
+        && playerId == request.auth.uid
+        && incoming().keys().hasOnly(['uid', 'deviceId', 'tabId', 'visibility', 'updatedAt'])
+        && incoming().uid == existing().uid
+        && incoming().deviceId is string && incoming().deviceId.size() >= 8 && incoming().deviceId.size() <= 80
+        && incoming().tabId is string && incoming().tabId.size() >= 8 && incoming().tabId.size() <= 80
+        && incoming().visibility == 'public'
+        && incoming().updatedAt == request.time;
+      allow delete: if isVerifiedUser()
+        && isValidId(playerId)
+        && playerId == request.auth.uid;
+    }
+
+    // 8. Shared AI tick lease
     match /world_clock/{clockId} {
       allow get: if clockId == 'ai' && (resource == null || existing().visibility == 'public');
       allow list: if false;

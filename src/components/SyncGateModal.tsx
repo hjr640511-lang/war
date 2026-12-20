@@ -7,6 +7,7 @@ import type { Lang } from '../types/game';
 interface SyncGateModalProps {
   lang: Lang;
   checking: boolean;
+  notice?: string;
   onChangeLang: (lang: Lang) => void;
   onSignInGoogle: () => void;
 }
@@ -14,6 +15,7 @@ interface SyncGateModalProps {
 export const SyncGateModal: React.FC<SyncGateModalProps> = ({
   lang,
   checking,
+  notice,
   onChangeLang,
   onSignInGoogle,
 }) => {
@@ -69,12 +71,17 @@ export const SyncGateModal: React.FC<SyncGateModalProps> = ({
 
         <div className="space-y-2">
           <h2 className="text-lg font-semibold text-white">
-            {lang === 'zh-TW' ? '進入戰場前請先同步' : '进入战场前请先同步'}
+            {notice
+              ? t(lang, 'sessionTakenTitle')
+              : lang === 'zh-TW'
+                ? '進入戰場前請先同步'
+                : '进入战场前请先同步'}
           </h2>
           <p className="text-sm text-slate-300 leading-relaxed">
-            {lang === 'zh-TW'
-              ? '本局需要登入 Google 帳號，進度才會寫入全服戰局。同步完成後，才能選擇陣營並開始作戰。'
-              : '本局需要登录 Google 账号，进度才会写入全服战局。同步完成后，才能选择阵营并开始作战。'}
+            {notice ||
+              (lang === 'zh-TW'
+                ? '本局需要登入 Google 帳號，進度才會寫入全服戰局。同步完成後，才能選擇陣營並開始作戰。同一帳號同時只能在一台裝置上使用。'
+                : '本局需要登录 Google 账号，进度才会写入全服战局。同步完成后，才能选择阵营并开始作战。同一账号同时只能在一台装置上使用。')}
           </p>
         </div>
 
